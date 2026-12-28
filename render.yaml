@@ -32,6 +32,17 @@ services:
         sync: false
       - key: OPENAI_MODEL
         value: gpt-4o-mini
+      - key: AVA_EMBEDDING_MODEL
+        value: text-embedding-3-small
+      # Extraction remains opt-in per student and is guarded by the built-in safety evaluation.
+      - key: AVA_AUTO_MEMORY_EXTRACTION
+        value: "true"
+      - key: STUDENT_VOICE_ORCHESTRATOR
+        value: "true"
+      - key: STUDENT_MCP_TOOLS
+        value: "true"
+      - key: STUDENT_MCP_TIMEOUT_MS
+        value: "45000"
       # Ava microphone → Whisper transcript (requires OPENAI_API_KEY)
       - key: WHISPER_MODEL
         value: whisper-1

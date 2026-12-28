@@ -24,6 +24,7 @@ from modules.student.anatomy_service import (
 )
 from modules.student.case_service import (
     create_case,
+    delete_case,
     delete_case_document,
     get_case,
     history_turn,
@@ -994,6 +995,15 @@ def student_case_detail(
     db: Session = Depends(get_db),
 ):
     return get_case(db, current_user, case_id)
+
+
+@router.delete("/cases/{case_id}")
+def student_case_delete(
+    case_id: str,
+    current_user=Depends(require_student),
+    db: Session = Depends(get_db),
+):
+    return delete_case(db, current_user, case_id)
 
 
 @router.post("/cases/{case_id}/history")

@@ -5,11 +5,14 @@ import { getCurrentUser } from "../../../api/auth";
 import { useOptionalTheme } from "../../../contexts/ThemeContext";
 import {
   sendStudentAva,
+  deleteStudentAvaSession,
+  fetchStudentAvaSessions,
   sendStudentAvaPhoto,
   sendStudentAvaVoice,
   speakStudentAva,
   uploadLectureNotes,
   type LectureNoteSummary,
+  type StudentAvaReply,
 } from "../../../api/student";
 import {
   describeMicrophoneError,
@@ -44,7 +47,7 @@ import {
   type AvaTurn,
 } from "./studentAvaSessions";
 
-type Language = "en" | "hi" | "hinglish";
+type Language = "en" | "hi" | "hinglish" | "el" | "es" | "auto";
 
 const LECTURE_ACCEPT =
   ".mp4,.mov,.webm,.mp3,.wav,.m4a,.ogg,.pdf,.docx,.txt,.md,video/*,audio/*,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain";
@@ -110,6 +113,14 @@ function lectureSheet(note: LectureNoteSummary): string {
 function lectureSummary(note: LectureNoteSummary): string {
   const count = note.notes?.topics?.length ?? 0;
   return `${note.title} — ${count} topic${count === 1 ? "" : "s"} from ${note.filename}. Say “quiz me” or “my notes”.`;
+}
+
+function citedReply(reply: StudentAvaReply): string {
+  const sources = (reply.citations || []).filter((source) => source.title);
+  if (!sources.length) return reply.text;
+  return `${reply.text}\n\nSources\n${sources.map((source, index) =>
+    `[${index + 1}] ${source.title}${source.url ? ` — ${source.url}` : ""}`,
+  ).join("\n")}`;
 }
 
 const StudentAva: React.FC = () => {
@@ -218,6 +229,34 @@ const StudentAva: React.FC = () => {
   }, [ownerId]);
 
   useEffect(() => {
+    if (!storeReady || ownerId === "guest") return;
+    let cancelled = false;
+    void fetchStudentAvaSessions().then((remote) => {
+      if (cancelled || !remote.length) return;
+      setSessions((current) => {
+        let merged = current;
+        for (const row of remote) {
+          const local = merged.find((item) => item.id === row.id);
+          merged = upsertAvaSession(merged, {
+            id: row.id,
+            title: local?.customTitle || row.title || "Untitled Chat",
+            customTitle: local?.customTitle,
+            pinned: local?.pinned,
+            archived: local?.archived,
+            updatedAt: row.updated_at,
+            turns: row.messages.map((message) => ({ id: message.id, role: message.role, content: message.content })),
+          });
+        }
+        writeAvaStore(ownerId, { sessions: merged, activeId });
+        return merged;
+      });
+    }).catch(() => {
+      // Local cache remains usable while the server is unavailable.
+    });
+    return () => { cancelled = true; };
+  }, [storeReady, ownerId]);
+
+  useEffect(() => {
     uploadedNames.current = turns
       .filter((turn) => turn.role === "user" && turn.content.startsWith("Uploaded "))
       .map((turn) => turn.content.slice("Uploaded ".length).trim())
@@ -280,6 +319,7 @@ const StudentAva: React.FC = () => {
   const removeChat = (sessionId: string) => {
     if (busy) return;
     const next = sessions.filter((row) => row.id !== sessionId);
+    void deleteStudentAvaSession(sessionId).catch(() => setNotice("Removed locally; server deletion will need retry."));
     setSessions(next);
     if (sessionId === activeId) {
       stopTracks();
@@ -350,8 +390,8 @@ const StudentAva: React.FC = () => {
         uploadedNames.current = [...uploadedNames.current, note.filename || file.name].slice(-8);
         const sheet = note.assistant_text?.trim() || lectureSheet(note);
         if (text) {
-          const reply = await sendStudentAva(text, undefined, uploadedNames.current, language);
-          const messageId = push("assistant", `${sheet}\n\n${reply.text}`);
+          const reply = await sendStudentAva(text, undefined, uploadedNames.current, language, activeId);
+          const messageId = push("assistant", `${sheet}\n\n${citedReply(reply)}`);
           setPending(reply.pending_confirmation);
           finishSpokenTurn(messageId, reply.text);
         } else {
@@ -362,8 +402,8 @@ const StudentAva: React.FC = () => {
       }
       if (!text) return;
       if (!token) push("user", text);
-      const reply = await sendStudentAva(text, token, uploadedNames.current, language);
-      const messageId = push("assistant", reply.text);
+      const reply = await sendStudentAva(text, token, uploadedNames.current, language, activeId);
+      const messageId = push("assistant", citedReply(reply));
       setPending(reply.pending_confirmation);
       finishSpokenTurn(messageId, reply.text);
     } catch (err) {
@@ -389,14 +429,14 @@ const StudentAva: React.FC = () => {
         uploadedNames.current = [...uploadedNames.current, note.filename || file.name].slice(-8);
         sheet = note.assistant_text?.trim() || lectureSheet(note);
       }
-      const reply = await sendStudentAvaVoice(audio, language, uploadedNames.current);
+      const reply = await sendStudentAvaVoice(audio, language, uploadedNames.current, activeId);
       const spoken = reply.transcript?.trim() || "";
       push(
         "user",
         [spoken, file ? `(Uploaded ${file.name})` : ""].filter(Boolean).join("\n") ||
           (file ? `Uploaded ${file.name}` : "Voice message"),
       );
-      const assistantText = sheet ? `${sheet}\n\n${reply.text}` : reply.text;
+      const assistantText = sheet ? `${sheet}\n\n${citedReply(reply)}` : citedReply(reply);
       const messageId = push("assistant", assistantText);
       setPending(reply.pending_confirmation);
       finishSpokenTurn(messageId, reply.text);
@@ -436,6 +476,7 @@ const StudentAva: React.FC = () => {
   };
 
   const clearAllChats = () => {
+    void Promise.allSettled(sessions.map((session) => deleteStudentAvaSession(session.id)));
     const nextId = newAvaId();
     writeAvaStore(ownerId, { sessions: [], activeId: nextId });
     setSessions([]);
@@ -457,8 +498,8 @@ const StudentAva: React.FC = () => {
     push("user", `${question} (photo)`);
     setDraft("");
     try {
-      const reply = await sendStudentAvaPhoto(photo, question);
-      const messageId = push("assistant", reply.text);
+      const reply = await sendStudentAvaPhoto(photo, question, activeId);
+      const messageId = push("assistant", citedReply(reply));
       setPending(reply.pending_confirmation);
       finishSpokenTurn(messageId, reply.text);
     } catch (err) {
@@ -857,6 +898,9 @@ const StudentAva: React.FC = () => {
             },
             { label: "Hindi", icon: language === "hi" ? <Check size={15} /> : <span className="inline-block w-[15px]" />, action: () => setLanguage("hi") },
             { label: "Hinglish", icon: language === "hinglish" ? <Check size={15} /> : <span className="inline-block w-[15px]" />, action: () => setLanguage("hinglish") },
+            { label: "Greek (Ελληνικά)", icon: language === "el" ? <Check size={15} /> : <span className="inline-block w-[15px]" />, action: () => setLanguage("el") },
+            { label: "Spanish (Español)", icon: language === "es" ? <Check size={15} /> : <span className="inline-block w-[15px]" />, action: () => setLanguage("es") },
+            { label: "Auto-detect language", icon: language === "auto" ? <Check size={15} /> : <span className="inline-block w-[15px]" />, action: () => setLanguage("auto") },
             {
               label: speakReplies ? "Spoken replies on" : "Spoken replies off",
               icon: speakReplies ? <Check size={15} /> : <span className="inline-block w-[15px]" />,

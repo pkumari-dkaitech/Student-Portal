@@ -1,6 +1,7 @@
 import apiClient from "./client";
 import type {
   StudentAnalyserDocument,
+  StudentLibraryDocument,
   StudentAnalyserMessage,
   StudentChatMessage,
   StudentCommunityChannel,
@@ -112,6 +113,11 @@ export async function updateStudentSettings(payload: {
   email?: string;
   phone_e164?: string;
   privacy?: Partial<StudentPrivacySettings>;
+  ava_memory?: {
+    enabled?: boolean;
+    activity_enabled?: boolean;
+    auto_extract?: boolean;
+  };
 }): Promise<StudentSettingsData> {
   const response = await apiClient.patch<StudentSettingsData>("/api/student/settings", payload);
   return response.data;
@@ -127,6 +133,7 @@ export async function uploadStudentAvatar(file: File): Promise<StudentSettingsDa
 export async function fetchStudentAvatarBlob(): Promise<Blob> {
   const response = await apiClient.get<Blob>("/api/student/settings/avatar", {
     responseType: "blob",
+    params: { t: Date.now() },
   });
   return response.data;
 }
@@ -144,7 +151,9 @@ export async function fetchClassmate(studentId: string): Promise<StudentPublicPr
 }
 
 export async function fetchStudentWorkspace(): Promise<StudentWorkspace> {
-  const response = await apiClient.get<StudentWorkspace>("/api/student/workspace");
+  const response = await apiClient.get<StudentWorkspace>("/api/student/workspace", {
+    headers: { "X-Timezone-Offset": String(new Date().getTimezoneOffset()) },
+  });
   return response.data;
 }
 
@@ -330,10 +339,19 @@ export async function postStudentChat(
   return response.data;
 }
 
+export const STUDENT_WORKSPACE_CHANGED = "student-workspace-changed";
+
+function notifyWorkspaceChanged() {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(STUDENT_WORKSPACE_CHANGED));
+  }
+}
+
 export async function pinStudentChat(messageId: string): Promise<StudentChatMessage> {
   const response = await apiClient.post<StudentChatMessage>(
     `/api/student/chat/${encodeURIComponent(messageId)}/pin`,
   );
+  notifyWorkspaceChanged();
   return response.data;
 }
 
@@ -341,6 +359,24 @@ export async function unpinStudentChat(messageId: string): Promise<StudentChatMe
   const response = await apiClient.delete<StudentChatMessage>(
     `/api/student/chat/${encodeURIComponent(messageId)}/pin`,
   );
+  notifyWorkspaceChanged();
+  return response.data;
+}
+
+/** Bookmark a community room message (stored per user, works with Postgres chat). */
+export async function pinCommunityMessage(messageId: string): Promise<StudentCommunityMessage> {
+  const response = await apiClient.post<StudentCommunityMessage>(
+    `/api/student/community/messages/${encodeURIComponent(messageId)}/pin`,
+  );
+  notifyWorkspaceChanged();
+  return response.data;
+}
+
+export async function unpinCommunityMessage(messageId: string): Promise<StudentCommunityMessage> {
+  const response = await apiClient.delete<StudentCommunityMessage>(
+    `/api/student/community/messages/${encodeURIComponent(messageId)}/pin`,
+  );
+  notifyWorkspaceChanged();
   return response.data;
 }
 
@@ -491,6 +527,19 @@ export async function fetchAnalyserDocuments(): Promise<StudentAnalyserDocument[
   return response.data.documents ?? [];
 }
 
+export async function fetchAllStudentDocuments(): Promise<StudentLibraryDocument[]> {
+  const response = await apiClient.get<{ documents: StudentLibraryDocument[] }>("/api/student/documents");
+  return response.data.documents ?? [];
+}
+
+export async function fetchStudentLibraryFile(libraryId: string): Promise<Blob> {
+  const response = await apiClient.get<Blob>(`/api/student/documents/${encodeURIComponent(libraryId)}/file`, {
+    responseType: "blob",
+    timeout: 120000,
+  });
+  return response.data;
+}
+
 export async function uploadAnalyserDocument(file: File): Promise<StudentAnalyserDocument> {
   const form = new FormData();
   form.append("file", file);
@@ -570,6 +619,10 @@ export async function fetchStudentCase(caseId: string): Promise<StudentCaseDetai
     `/api/student/cases/${encodeURIComponent(caseId)}`,
   );
   return response.data;
+}
+
+export async function deleteStudentCase(caseId: string): Promise<void> {
+  await apiClient.delete(`/api/student/cases/${encodeURIComponent(caseId)}`);
 }
 
 export async function postStudentCaseHistory(caseId: string, prompt: string): Promise<StudentCaseTurn> {
@@ -814,27 +867,84 @@ export type StudentAvaReply = {
   tools_used: string[];
   pending_confirmation: { summary: string; token: string } | null;
   transcript?: string;
+  citations?: Array<{ title: string; url: string | null }>;
+  learning?: { weak_topics: string[] } | null;
+  session_id?: string;
 };
+
+export type StudentAvaServerSession = {
+  id: string;
+  title: string;
+  updated_at: string;
+  messages: Array<{ id: string; role: "user" | "assistant"; content: string; created_at?: string }>;
+};
+
+export async function fetchStudentAvaSessions(): Promise<StudentAvaServerSession[]> {
+  const response = await apiClient.get<{ sessions: StudentAvaServerSession[] }>("/api/student/assistant/sessions");
+  return response.data.sessions ?? [];
+}
+
+export async function deleteStudentAvaSession(sessionId: string): Promise<void> {
+  await apiClient.delete(`/api/student/assistant/sessions/${encodeURIComponent(sessionId)}`);
+}
+
+export async function clearStudentAvaMemories(): Promise<number> {
+  const response = await apiClient.delete<{ deleted: number }>("/api/student/assistant/memories");
+  return response.data.deleted || 0;
+}
+
+export type StudentAvaMemory = {
+  id: string; kind: string; layer: "personal" | "learning" | "conversational" | "research" | "clinical";
+  subject: string; topic: string; content: { value: string }; confidence: number; importance: "low" | "medium" | "high";
+  source: string; feedback?: string | null; created_at: string; updated_at: string; expires_at?: string | null;
+};
+
+export type StudentAvaMemoryProfile = {
+  total: number; by_layer: Record<StudentAvaMemory["layer"], number>;
+  strengths: Array<{ topic: string; mastery: number | null }>;
+  weaknesses: Array<{ topic: string; mastery: number | null }>;
+  interests: StudentAvaMemory[]; memories: StudentAvaMemory[];
+};
+
+export async function fetchStudentAvaMemoryProfile(): Promise<StudentAvaMemoryProfile> {
+  const response = await apiClient.get<StudentAvaMemoryProfile>("/api/student/assistant/memory-profile");
+  return response.data;
+}
+
+export async function updateStudentAvaMemory(memoryId: string, payload: Partial<{ value: string; subject: string; importance: StudentAvaMemory["importance"]; feedback: "useful" | "incorrect" }>): Promise<StudentAvaMemory> {
+  const response = await apiClient.patch<{ memory: StudentAvaMemory }>(`/api/student/assistant/memories/${encodeURIComponent(memoryId)}`, payload);
+  return response.data.memory;
+}
+
+export async function deleteStudentAvaMemory(memoryId: string): Promise<void> {
+  await apiClient.delete(`/api/student/assistant/memories/${encodeURIComponent(memoryId)}`);
+}
 
 export async function sendStudentAva(
   message: string,
   confirmationToken?: string,
   activeFiles?: string[],
-  language: "en" | "hi" | "hinglish" = "en",
+  language: "en" | "hi" | "hinglish" | "el" | "es" | "auto" = "en",
+  sessionId?: string,
+  preserveMemory = true,
 ): Promise<StudentAvaReply> {
   const response = await apiClient.post<StudentAvaReply>("/api/student/assistant/chat", {
     message,
     confirmation_token: confirmationToken ?? null,
     active_files: activeFiles ?? [],
     language,
+    session_id: sessionId,
+    preserve_memory: preserveMemory,
   });
   return response.data;
 }
 
 export async function sendStudentAvaVoice(
   audio: Blob,
-  language: "en" | "hi" | "hinglish",
+  language: "en" | "hi" | "hinglish" | "el" | "es" | "auto",
   activeFiles?: string[],
+  sessionId?: string,
+  preserveMemory = true,
 ): Promise<StudentAvaReply> {
   const body = new FormData();
   const kind = (audio.type || "").toLowerCase();
@@ -842,14 +952,17 @@ export async function sendStudentAvaVoice(
   body.append("audio", audio, filename);
   body.append("language", language);
   body.append("active_files", JSON.stringify(activeFiles ?? []));
+  if (sessionId) body.append("session_id", sessionId);
+  body.append("preserve_memory", String(preserveMemory));
   const response = await apiClient.post<StudentAvaReply>("/api/student/assistant/voice", body, { timeout: 120000 });
   return response.data;
 }
 
-export async function sendStudentAvaPhoto(photo: File, message: string): Promise<StudentAvaReply> {
+export async function sendStudentAvaPhoto(photo: File, message: string, sessionId?: string): Promise<StudentAvaReply> {
   const body = new FormData();
   body.append("photo", photo);
   if (message.trim()) body.append("message", message.trim());
+  if (sessionId) body.append("session_id", sessionId);
   const response = await apiClient.post<StudentAvaReply>("/api/student/assistant/photo", body, { timeout: 120000 });
   return response.data;
 }
@@ -889,11 +1002,11 @@ export async function deleteLectureNote(noteId: string): Promise<void> {
   await apiClient.delete(`/api/student/assistant/notes/${encodeURIComponent(noteId)}`);
 }
 
-export async function speakStudentAva(text: string, language: "en" | "hi" | "hinglish"): Promise<Blob> {
+export async function speakStudentAva(text: string, language: "en" | "hi" | "hinglish" | "el" | "es" | "auto"): Promise<Blob> {
   const response = await apiClient.post("/api/student/assistant/speak", { text, language }, { responseType: "blob", timeout: 60000 });
   const blob = response.data as Blob;
   const contentType = String(response.headers?.["content-type"] || blob?.type || "").toLowerCase();
-  // Server returns JSON (501/502) when cloud TTS is unavailable — treat as failure so UI uses browser voice.
+  // AVA intentionally has no browser/OpenAI fallback: one ElevenLabs voice keeps tone consistent.
   if (!blob || blob.size < 64 || contentType.includes("application/json") || contentType.includes("text/")) {
     throw new Error("Cloud TTS unavailable");
   }

@@ -44,12 +44,15 @@ export type StudyExam = (typeof STUDY_EXAMS)[number];
 
 export type StudentSectionId =
   | "dashboard"
+  | "documents"
   | "community"
   | "messages"
   | "analyser"
   | "search"
   | "cases"
   | "research"
+  | "calendar"
+  | "savedNotes"
   | "study"
   | "anatomy"
   | "assistant"
@@ -61,11 +64,13 @@ export interface StudentPublicProfile {
   institution: string;
   course_year: string;
   interests: string[];
+  privacy?: StudentPrivacySettings;
   is_faculty?: boolean;
   is_blocked?: boolean;
   can_message?: boolean;
   friendship_status?: "none" | "pending_sent" | "pending_received" | "accepted";
   friendship_request_id?: string | null;
+  has_avatar?: boolean;
 }
 
 export interface StudentBlockedUser {
@@ -150,7 +155,7 @@ export interface StudentCommunityForwardTargets {
 
 export interface StudentWorkspace extends StudentPublicProfile {
   streak_days: number;
-  chat_messages: number;
+  login_days: string[];
   documents: number;
   saved_notes: number;
 }
@@ -199,6 +204,14 @@ export interface StudentAnalyserDocument {
   byte_size: number;
   page_count: number | null;
   created_at: string | null;
+}
+
+export interface StudentLibraryDocument extends Omit<StudentAnalyserDocument, "kind"> {
+  library_id: string;
+  source: string;
+  context: string;
+  downloadable: boolean;
+  kind: "pdf" | "note" | "image" | "video" | "audio" | "document";
 }
 
 export interface StudentAnalyserMessage {
@@ -465,12 +478,20 @@ export interface StudentPrivacySettings {
   allow_direct_messages: boolean;
 }
 
+export interface StudentAvaMemorySettings {
+  enabled: boolean;
+  activity_enabled: boolean;
+  auto_extract: boolean;
+  extraction_ready: boolean;
+}
+
 export interface StudentSettingsData extends StudentPublicProfile {
   email: string | null;
   phone_e164: string | null;
   has_avatar: boolean;
   avatar_url: string | null;
   privacy: StudentPrivacySettings;
+  ava_memory: StudentAvaMemorySettings;
 }
 
 export interface CommunityJoinRequestItem {

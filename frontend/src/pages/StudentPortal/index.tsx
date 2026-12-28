@@ -4,19 +4,23 @@ import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useTheme } from "../../contexts/ThemeContext";
 import AnatomyExplorer from "./components/AnatomyExplorer";
 import ClinicalCases from "./components/ClinicalCases";
+import CalendarReminderNotifier from "./components/CalendarReminderNotifier";
 import DocumentAnalyser from "./components/DocumentAnalyser";
 import Community from "./components/community/Community";
 import PersonalChats from "./components/PersonalChats";
 import ResearchAssistant from "./components/ResearchAssistant";
 import StudyAssistant from "./components/StudyAssistant";
 import StudentAva from "./components/StudentAva";
+import StudentCalendar from "./components/StudentCalendar";
 import StudentDashboard from "./components/StudentDashboard";
+import StudentDocuments from "./components/StudentDocuments";
+import StudentSavedNotes from "./components/StudentSavedNotes";
 import StudentNav from "./components/StudentNav";
+import StudentAvatar from "./components/StudentAvatar";
 import StudentSettings from "./components/StudentSettings";
 import { STUDENT_PATHS } from "./routes";
 import { StudentSessionProvider, useStudentSession } from "./session";
 import { STUDENT_WORKSPACE_TITLE } from "./types";
-import { initials } from "./ui/format";
 import { SidebarResizeHandle } from "./ui/SidebarResizeHandle";
 import { portalThemeStyle } from "./ui/tokens";
 import { LEFT_SIDEBAR_LIMITS, LEFT_SIDEBAR_WIDTH_KEY, useResizablePanel } from "./ui/useResizablePanel";
@@ -28,12 +32,15 @@ const SearchToResearch: React.FC = () => {
 
 const SECTION_TITLES: Record<string, string> = {
   [STUDENT_PATHS.dashboard]: "Dashboard",
+  [STUDENT_PATHS.documents]: "Documents",
   [STUDENT_PATHS.community]: "Community",
   [STUDENT_PATHS.messages]: "Personal Chats",
   [STUDENT_PATHS.analyser]: "AI Document Analyser",
   [STUDENT_PATHS.search]: "AI Medical Research",
   [STUDENT_PATHS.cases]: "Clinical Case Simulator",
   [STUDENT_PATHS.research]: "AI Medical Research",
+  [STUDENT_PATHS.calendar]: "Calendar",
+  [STUDENT_PATHS.savedNotes]: "Saved notes",
   [STUDENT_PATHS.study]: "Personal Study Assistant",
   [STUDENT_PATHS.anatomy]: "Interactive 3D Anatomy",
   [STUDENT_PATHS.assistant]: "AI Voice Assistant",
@@ -81,9 +88,12 @@ const StudentHeader: React.FC<{ open: boolean; onOpen: () => void }> = ({ open, 
           aria-label="Open student profile settings"
           className="flex min-w-0 cursor-pointer items-center gap-2 rounded-full bg-white/10 py-1 pl-1 pr-3 text-[var(--sp-navy-ink)] no-underline transition-colors hover:bg-white/20 hover:text-[var(--sp-navy-ink)]"
         >
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--sp-action)] text-xs font-bold text-[var(--sp-action-ink)]">
-            {initials(profile.full_name)}
-          </span>
+          <StudentAvatar
+            name={profile.full_name}
+            hasAvatar={profile.has_avatar}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--sp-action)] text-xs font-bold text-[var(--sp-action-ink)]"
+            imageClassName="h-8 w-8 shrink-0 rounded-full object-cover"
+          />
           <span className="min-w-0">
             <span className="block max-w-[9rem] truncate text-sm font-semibold text-[var(--sp-navy-ink)] sm:max-w-[14rem]">
               {profile.full_name}
@@ -146,10 +156,12 @@ const StudentPortalFrame: React.FC = () => {
       )}
 
       <div className={`md:pl-[var(--student-nav-width)] ${leftSidebar.dragging ? "" : "transition-[padding] duration-200"} ${voiceAssistant ? "flex h-dvh min-h-0 flex-col" : ""}`}>
+        <CalendarReminderNotifier />
         <StudentHeader open={open} onOpen={() => setOpen(true)} />
         <main className={voiceAssistant ? "flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden" : "mx-auto w-full min-w-0 max-w-none px-4 py-4"}>
           <Routes>
             <Route index element={<StudentDashboard />} />
+            <Route path="documents" element={<StudentDocuments />} />
             <Route path="community/*" element={<Community />} />
             <Route path="communities/*" element={<Navigate to={STUDENT_PATHS.community} replace />} />
             <Route path="chat" element={<Navigate to={STUDENT_PATHS.community} replace />} />
@@ -158,6 +170,8 @@ const StudentPortalFrame: React.FC = () => {
             <Route path="search" element={<SearchToResearch />} />
             <Route path="cases" element={<ClinicalCases />} />
             <Route path="research" element={<ResearchAssistant />} />
+            <Route path="calendar" element={<StudentCalendar />} />
+            <Route path="saved-notes" element={<StudentSavedNotes />} />
             <Route path="study" element={<StudyAssistant />} />
             <Route path="anatomy" element={<AnatomyExplorer />} />
             <Route path="voice-assistant" element={<StudentAva />} />

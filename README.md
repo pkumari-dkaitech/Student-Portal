@@ -9,7 +9,7 @@ Self-contained student academic workspace (React UI + Node student API), separat
 | **Register** | https://dkai-student-portal.onrender.com/register |
 | **Health check** | https://dkai-student-portal.onrender.com/api/student-portal/health |
 | **3D Anatomy** | https://dkai-student-portal.onrender.com/student/anatomy |
-| **GitHub repo** | https://github.com/pkumari-dkaitech/Student-portal |
+| **GitHub repo** | https://github.com/DKAI-Tech-Products/DKAI-Student-Portal |
 | **Render service** | https://dashboard.render.com/web/srv-dcgjadbncjis7391qts0 |
 | **Render Postgres** | https://dashboard.render.com/d/dpg-dch11d8m7kps73b7lsdg-a |
 | **Render Key Value** | https://dashboard.render.com/r/red-dch11fhksfps7385cjp0 |
@@ -113,7 +113,7 @@ Standalone glue stays local: `App.tsx`, `Login.tsx`, `AuthContext`, `client.ts`,
 
 ### Blueprint (recommended)
 
-1. Push this repo: https://github.com/pkumari-dkaitech/Student-portal  
+1. Push this repo: https://github.com/DKAI-Tech-Products/DKAI-Student-Portal  
 2. Render: **New → Blueprint** → select the repo → `render.yaml`  
 3. Service **dkai-student-portal** builds `frontend/`, serves the UI, and runs the local student backend (`server.mjs` + `studentApiRoutes.mjs`)
 

@@ -6,6 +6,7 @@
   "dependencies": {
     "@livekit/components-react": "^2.9.21",
     "@livekit/components-styles": "^1.2.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@types/react": "^18.2.0",
     "@types/react-dom": "^18.2.0",
     "@types/three": "^0.170.0",
@@ -29,11 +30,19 @@
   },
   "scripts": {
     "dev": "vite",
+    "dev:stop": "bash scripts/dev-stop.sh",
+    "dev:all": "npm run api & npm run dev",
     "start": "vite",
     "api": "PORT=8000 node server.mjs",
     "build": "tsc && vite build",
     "serve": "node server.mjs",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:pins": "node messagePins.test.mjs",
+    "test:voice": "node voiceStack/voiceStack.test.mjs",
+    "test:ava-memory": "node avaMemory.test.mjs",
+    "test:ava-long-memory": "node avaLongTermMemory.test.mjs",
+    "test:e2e": "node e2e-portal.mjs",
+    "test:mcp": "node mcp/mcp.test.mjs"
   },
   "devDependencies": {
     "@tailwindcss/typography": "^0.5.20",

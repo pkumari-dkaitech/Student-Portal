@@ -412,6 +412,16 @@ def get_case(db: Session, user, case_id: str) -> dict:
     return _detail(db, case)
 
 
+def delete_case(db: Session, user, case_id: str) -> dict:
+    case = require_owner(db, user, case_id)
+    for document in _load_documents(db, case.id):
+        _delete_stored_file(document.storage_backend, document.storage_key)
+    deleted_id = str(case.id)
+    db.delete(case)
+    db.commit()
+    return {"deleted": True, "id": deleted_id}
+
+
 def history_turn(db: Session, user, case_id: str, prompt: str | None) -> dict:
     case = require_owner(db, user, case_id)
     _require_active(case)

@@ -9,3 +9,6 @@ frontend/.env.local
 
 frontend/.data/
 .data/
+
+.env
+prompt.md

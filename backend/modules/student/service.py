@@ -92,7 +92,10 @@ def _profile_or_404(db: Session, user_id) -> StudentProfile:
 
 def load_public_profile(db: Session, user) -> dict:
     profile = _profile_or_404(db, user.id)
-    return serialize_public_profile(profile)
+    payload = serialize_public_profile(profile)
+    avatar_bin, _ = _avatar_paths(user.id)
+    payload["has_avatar"] = avatar_bin.exists()
+    return payload
 
 
 def load_student_settings(db: Session, user: User) -> dict:

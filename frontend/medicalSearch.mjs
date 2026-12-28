@@ -1,8 +1,11 @@
 /**
  * Evidence-based medical search for the Student Portal.
- * Prefer PubMed (NCBI E-utilities, no key). Optionally enrich with Tavily
- * and OpenAI grounding when those keys are present on Render.
+ * PubMed via MCP stdio subprocess when STUDENT_MCP_TOOLS is enabled, else direct E-utilities.
+ * Optionally enrich with Tavily and OpenAI grounding when keys are present.
  */
+
+import { searchPubMed } from "./pubmedFetch.mjs";
+import { mcpToolsEnabled, searchPubMedViaMcp } from "./mcp/mcpClient.mjs";
 
 const MAX_ANSWERS = 8;
 const MAX_QUERY_CHARS = 1000;
@@ -35,13 +38,50 @@ const CLINICAL =
   /\b(?:mechanism|pathophysiolog\w*|diagnos\w*|differential|treatments?|management|doses?|dosage|dosing|contraindicat\w*|adverse effects?|side effects?|guidelines?|symptoms?|etiolog\w*|prognosis|pharmacolog\w*|anatom\w*|physiolog\w*|workup|screening|therap\w*|heart failure|anemia|asthma|ace inhibitors?)\b/i;
 
 const MEDICAL =
-  /\b(?:diabet\w*|heart|cardiac|cardio\w*|kidney|renal|liver|hepat\w*|lung|pulmonary|asthma|pneumonia|brain|neuro\w*|cancer|infection|sepsis|antibiotic|vaccine|pharmac\w*|drug|medication|medicine|symptom|disease|diagnos\w*|clinical|patient|therap\w*|anemi\w*|blood|pathophysiolog\w*|hypertension|myocard\w*|ace inhibitors?|nsaids?|statins?|mbbs|usmle|healthcare|medical|medicine)\b/i;
+  /\b(?:diabet\w*|heart|cardiac|cardio\w*|kidney|renal|liver|hepat\w*|lung|pulmonary|asthma|pneumonia|brain|neuro\w*|cancer|infection|sepsis|antibiotic|vaccine|pharmac\w*|drug|medication|medicine|symptom|disease|diagnos\w*|clinical|patient|therap\w*|anemi\w*|blood|pathophysiolog\w*|hypertension|myocard\w*|ace inhibitors?|nsaids?|statins?|mbbs|usmle|healthcare|medical|medicine|gynecolog\w*|obstetr\w*|gynaec\w*|endometr\w*|fertility|reproductive)\b/i;
+
+const RESEARCH_INTENT =
+  /\b(?:research|papers?|pprs?|publications?|pubmed|evidence(?:-based)?|literature|journals?|citations?|sources?|studies|clinical trials?|randomi[sz]ed|rcts?|systematic reviews?|meta-?analys(?:is|es)|guidelines?|recent findings?|latest (?:findings?|studies|research))\b/i;
+
+/** Turn chatty AVA questions into a PubMed-friendly search string. */
+export function normalizeResearchQuery(raw) {
+  const text = String(raw || "")
+    .replace(/\b(?:pomed|pub\s+med)\b/gi, "PubMed")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text) return "";
+  if (/daily briefing|drug updates?|morning briefing/i.test(text)) {
+    return "latest medical research and drug safety updates";
+  }
+  if (RESEARCH_INTENT.test(text)) {
+    const topicSentence = text
+      .split(/[.!?]+/)
+      .map((part) => part.trim())
+      .find((part) => part && MEDICAL.test(part) && !RESEARCH_INTENT.test(part));
+    if (topicSentence) return topicSentence.replace(/^(?:and|also)\s+/i, "").trim();
+    const onMatches = [...text.matchAll(/\bon\s+([a-z][a-z0-9\s\-/]{2,80})/gi)];
+    const topic =
+      onMatches.at(-1)?.[1]?.trim()
+      || text.match(/\b(?:papers?|pprs?|literature|research)\s+(?:on\s+)?([a-z][a-z0-9\s\-/]{2,80})/i)?.[1]?.trim()
+      || text.match(/\b(?:about|regarding)\s+([a-z][a-z0-9\s\-/]{2,80})/i)?.[1]?.trim();
+    if (topic) return topic
+      .replace(/\b(?:from|using|in)\s+PubMed\b.*$/i, "")
+      .replace(/\b(?:right now|today|please)\b.*$/i, "")
+      .replace(/\b(please|recent|latest|tell me|can you|could you|give me|show me|find me|u)\b/gi, "")
+      .replace(/^from\s+PubMed\b.*$/i, "")
+      .replace(/\s+/g, " ")
+      .trim() || text;
+  }
+  return text;
+}
 
 function isMedicalQuery(query) {
   const text = String(query || "").toLowerCase().replace(/\s+/g, " ").trim();
   if (!text) return false;
   if (/^(?:hi|hello|hey|thanks|thank you)[.!? ]*$/i.test(text)) return false;
-  return CLINICAL.test(text) || MEDICAL.test(text);
+  if (CLINICAL.test(text) || MEDICAL.test(text)) return true;
+  if (RESEARCH_INTENT.test(text) && MEDICAL.test(normalizeResearchQuery(text))) return true;
+  return false;
 }
 
 function hostAllowed(url) {
@@ -57,106 +97,17 @@ function hostAllowed(url) {
 const RESEARCH_DISCLAIMER =
   "Educational study aid only. Claims are kept only when their citation was retrieved from PubMed or another medical source. This is not a diagnosis or clinical advice.";
 
-function mailtoTool() {
-  return (process.env.NCBI_EMAIL || process.env.OPENALEX_MAILTO || "student-portal@dkaitech.com").trim();
-}
-
-function ncbiCommon() {
-  const key = String(process.env.NCBI_API_KEY || "").trim();
-  const base = `tool=dkai_student_portal&email=${encodeURIComponent(mailtoTool())}`;
-  return key ? `${base}&api_key=${encodeURIComponent(key)}` : base;
-}
-
-function decodeXmlText(value) {
-  return String(value || "")
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, "&")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-async function attachPubMedAbstracts(sources) {
-  const ids = sources.map((source) => source.pmid).filter(Boolean);
-  if (!ids.length) return sources;
-  const url =
-    `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&retmode=xml&id=${ids.join(",")}&${ncbiCommon()}`;
-  const response = await fetch(url, { headers: { accept: "application/xml" } });
-  if (!response.ok) return sources;
-  const xml = await response.text();
-  const abstracts = new Map();
-  for (const chunk of xml.split(/<PubmedArticle[\s>]/)) {
-    const pmid = chunk.match(/<PMID[^>]*>(\d+)<\/PMID>/)?.[1];
-    if (!pmid) continue;
-    const block = chunk.match(/<Abstract>([\s\S]*?)<\/Abstract>/)?.[1] || "";
-    const text = [...block.matchAll(/<AbstractText([^>]*)>([\s\S]*?)<\/AbstractText>/g)]
-      .map((match) => {
-        const label = match[1].match(/Label="([^"]+)"/)?.[1];
-        const body = decodeXmlText(match[2]);
-        if (!body) return "";
-        return label ? `${label}: ${body}` : body;
-      })
-      .filter(Boolean)
-      .join(" ");
-    if (text) abstracts.set(pmid, text.slice(0, 2000));
+async function fetchPubMedSources(query) {
+  if (mcpToolsEnabled()) {
+    try {
+      const viaMcp = await searchPubMedViaMcp(query, MAX_ANSWERS);
+      if (viaMcp.length) return { sources: viaMcp, via: "mcp" };
+    } catch (err) {
+      console.error("pubmed mcp tool failed, falling back to direct E-utilities", err.message);
+    }
   }
-  return sources.map((source) => {
-    const abstract = source.pmid ? abstracts.get(String(source.pmid)) : "";
-    return abstract ? { ...source, content: abstract } : source;
-  });
-}
-
-async function searchPubMed(query) {
-  const common = ncbiCommon();
-  const searchUrl =
-    `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&retmode=json&retmax=${MAX_ANSWERS}&sort=relevance&term=${encodeURIComponent(query)}&${common}`;
-  const searchRes = await fetch(searchUrl, { headers: { accept: "application/json" } });
-  if (!searchRes.ok) throw new Error(`PubMed search HTTP ${searchRes.status}`);
-  const searchJson = await searchRes.json();
-  const ids = searchJson?.esearchresult?.idlist || [];
-  if (!ids.length) return [];
-
-  const summaryUrl =
-    `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&retmode=json&id=${ids.join(",")}&${common}`;
-  const summaryRes = await fetch(summaryUrl, { headers: { accept: "application/json" } });
-  if (!summaryRes.ok) throw new Error(`PubMed summary HTTP ${summaryRes.status}`);
-  const summaryJson = await summaryRes.json();
-  const result = summaryJson?.result || {};
-  const sources = [];
-  for (const pmid of ids) {
-    const row = result[pmid];
-    if (!row || typeof row !== "object") continue;
-    const title = String(row.title || "").replace(/\s+/g, " ").trim() || `PubMed ${pmid}`;
-    const journal = String(row.fulljournalname || row.source || "").trim();
-    const published = String(row.pubdate || row.epubdate || "").trim() || null;
-    const authors = Array.isArray(row.authors)
-      ? row.authors
-          .slice(0, 3)
-          .map((a) => a.name)
-          .filter(Boolean)
-          .join(", ")
-      : "";
-    const content = [authors && `Authors: ${authors}`, journal && `Journal: ${journal}`, published && `Published: ${published}`]
-      .filter(Boolean)
-      .join(". ");
-    sources.push({
-      title,
-      url: `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`,
-      content,
-      published,
-      pmid: String(pmid),
-    });
-  }
-  try {
-    return await attachPubMedAbstracts(sources);
-  } catch (err) {
-    console.error("pubmed abstract fetch failed", err.message);
-    return sources;
-  }
+  const sources = await searchPubMed(query, { maxResults: MAX_ANSWERS });
+  return { sources, via: "direct" };
 }
 
 async function searchTavily(query) {
@@ -529,10 +480,13 @@ async function draftGroundedBrief(mode, query, sources) {
 
 async function retrieveMedicalSources(query) {
   let pubmed = [];
+  let pubmedVia = "none";
   let tavily = [];
   let pubmedFailed = false;
   try {
-    pubmed = await searchPubMed(query);
+    const row = await fetchPubMedSources(query);
+    pubmed = row.sources;
+    pubmedVia = row.via;
   } catch (err) {
     pubmedFailed = true;
     console.error("pubmed search failed", err.message);
@@ -546,6 +500,7 @@ async function retrieveMedicalSources(query) {
     sources: mergeSources(pubmed, tavily),
     pubmedCount: pubmed.length,
     pubmedFailed,
+    pubmedVia,
   };
 }
 
@@ -555,7 +510,7 @@ function emptyResearch(accepted, notice, query, mode) {
 
 export async function buildResearchBrief(rawQuery, rawMode) {
   const mode = rawMode === "protocol" ? "protocol" : "synthesis";
-  const query = String(rawQuery || "").replace(/\s+/g, " ").trim();
+  const query = normalizeResearchQuery(rawQuery);
   if (!query) return emptyResearch(false, "Enter a medical research question.", "", mode);
   if (query.length > MAX_QUERY_CHARS) return emptyResearch(false, "That question is too long.", query, mode);
   if (!isMedicalQuery(query)) {
@@ -584,6 +539,9 @@ export async function buildResearchBrief(rawQuery, rawMode) {
   const title = drafted?.title || query.slice(0, 180);
   const pubmedCount = retrieved.sources.filter((source) => /pubmed\.ncbi\.nlm\.nih\.gov/i.test(source.url)).length;
   const sourceLabel = `${retrieved.sources.length} retrieved source${retrieved.sources.length === 1 ? "" : "s"}`;
+  if (retrieved.pubmedVia === "mcp") {
+    console.info("research retrieval: PubMed through MCP", { query, pubmedCount });
+  }
   return {
     accepted: true,
     notice: drafted
@@ -591,6 +549,7 @@ export async function buildResearchBrief(rawQuery, rawMode) {
       : pubmedCount > 0
         ? `PubMed returned ${pubmedCount} paper${pubmedCount === 1 ? "" : "s"}. Claims quote the retrieved records.`
         : `Retrieved ${sourceLabel}. Claims quote the retrieved records.`,
+    retrieval: { pubmedVia: retrieved.pubmedVia },
     query,
     mode,
     brief: {

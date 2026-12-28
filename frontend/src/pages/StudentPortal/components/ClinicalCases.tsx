@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { ChevronLeft, FileText, Pencil, Stethoscope, Trash2, Upload } from "lucide-react";
 import {
   createStudentCase,
+  deleteStudentCase,
   deleteStudentCaseDocument,
   fetchStudentCase,
   fetchStudentCases,
@@ -52,6 +53,7 @@ const ClinicalCases: React.FC = () => {
   const [differentials, setDifferentials] = useState<string[]>([""]);
   const [management, setManagement] = useState("");
   const [busy, setBusy] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const loadLibrary = async () => {
@@ -92,6 +94,21 @@ const ClinicalCases: React.FC = () => {
       setError(errorText(err, "That case could not be opened."));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const removeCase = async (item: StudentCaseSummary) => {
+    if (busy || deletingId) return;
+    if (!window.confirm(`Delete “${item.title}”? This cannot be undone.`)) return;
+    setDeletingId(item.id);
+    setError(null);
+    try {
+      await deleteStudentCase(item.id);
+      setCases((rows) => rows.filter((row) => row.id !== item.id));
+    } catch (err) {
+      setError(errorText(err, "That case could not be deleted."));
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -242,11 +259,11 @@ const ClinicalCases: React.FC = () => {
         ) : (
           <ul className="mt-3 divide-y divide-[var(--sp-line)]">
             {cases.map((item) => (
-              <li key={item.id}>
+              <li key={item.id} className="flex items-start gap-2">
                 <button
                   type="button"
                   onClick={() => void openCase(item.id)}
-                  className="flex w-full items-start justify-between gap-3 py-3 text-left"
+                  className="flex min-w-0 flex-1 items-start justify-between gap-3 py-3 text-left"
                 >
                   <span className="min-w-0">
                     <span className="block truncate text-sm font-semibold text-[var(--sp-ink)]">{item.title}</span>
@@ -258,6 +275,15 @@ const ClinicalCases: React.FC = () => {
                     <span className="block text-xs font-semibold uppercase text-[var(--sp-action)]">{item.status}</span>
                     <span className="mt-1 block text-xs text-[var(--sp-ink-soft)]">{relativeTime(item.updated_at)}</span>
                   </span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Delete ${item.title}`}
+                  disabled={Boolean(deletingId) || busy}
+                  onClick={() => void removeCase(item)}
+                  className="mt-3 inline-flex shrink-0 items-center rounded-lg px-2 py-1 text-sm font-semibold text-red-600 hover:bg-[var(--sp-bg)] disabled:opacity-50"
+                >
+                  {deletingId === item.id ? "Deleting…" : "Delete"}
                 </button>
               </li>
             ))}
