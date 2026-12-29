@@ -55,7 +55,12 @@ import {
   notifyRoomChanged,
 } from "./studentRealtime.mjs";
 import { buildResearchBrief, runMedicalSearch } from "./medicalSearch.mjs";
-import { activeStudyRefsFromTurns, resolveStudyMaterial } from "./studyMaterial.mjs";
+import {
+  activeStudyRefsFromTurns,
+  resolveSessionActiveFiles,
+  resolveStudyMaterial,
+  shouldBindToUploadedDocuments,
+} from "./studyMaterial.mjs";
 import {
   deleteAnalyserStored,
   excerptFromUpload,
@@ -67,11 +72,6 @@ import {
   storeAnalyserFile,
   validateAnalyserUpload,
 } from "./analyserService.mjs";
-import {
-  resolveSessionActiveFiles,
-  resolveStudyMaterial,
-  shouldBindToUploadedDocuments,
-} from "./studyMaterial.mjs";
 import { transcribeClip, transcriptionConfigured } from "./voiceTranscribe.mjs";
 import { voiceGatewayTextTurn, voiceOrchestratorEnabled } from "./voiceStack/gateway.mjs";
 import { attachVoiceAssistantWs } from "./voiceStack/gatewayWs.mjs";
