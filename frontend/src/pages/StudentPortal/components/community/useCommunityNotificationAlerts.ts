@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { fetchCommunityNotifications } from "../../../../api/student";
+import { dismissCommunityNotification, fetchCommunityNotifications } from "../../../../api/student";
 import type { CommunityNotificationItem } from "../../types";
 import { filterCommunityNotificationItems } from "./communityNotifications";
+import { rememberDismissedCommunityNotification } from "./communityNotificationDismiss";
 
 const POLL_MS = 15000;
 
@@ -35,5 +36,18 @@ export function useCommunityNotificationAlerts() {
     };
   }, [refresh]);
 
-  return { items, count: items.length, refresh };
+  const remove = useCallback(
+    (notificationId: string) => {
+      const id = String(notificationId || "").trim();
+      if (!id) return;
+      rememberDismissedCommunityNotification(id);
+      setItems((prev) => prev.filter((row) => row.id !== id));
+      void dismissCommunityNotification(id).catch(() => {
+        /* keep local dismissal; server sync retries on next explicit refresh */
+      });
+    },
+    [],
+  );
+
+  return { items, count: items.length, refresh, remove };
 }

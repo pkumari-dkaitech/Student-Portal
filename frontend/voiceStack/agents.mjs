@@ -1,7 +1,12 @@
 /** Specialist agents — each returns plain text (composer turns it into spoken script). */
 
 import { DOCUMENT_UNAVAILABLE } from "../documentGrounding.mjs";
-import { briefToSpokenSummary, resolveResearchQuery, topPublicCitations } from "../medicalSearch.mjs";
+import {
+  briefToSpokenSummary,
+  resolveResearchQuery,
+  topPublicCitations,
+} from "../medicalSearch.mjs";
+import { mergeNoticeAndBody } from "../ava/researchPresentation.mjs";
 import { drugFactsViaMcp, mcpToolsEnabled } from "../mcp/mcpClient.mjs";
 import { resolveStudyMaterial } from "../studyMaterial.mjs";
 
@@ -90,24 +95,25 @@ export function createVoiceAgents(deps) {
     async research(utterance, ctx) {
       if (typeof buildResearchBrief === "function") {
         try {
-          const query = resolveResearchQuery(utterance, ctx.conversationContext || { recent_turns: ctx.recent_turns });
-          const result = await buildResearchBrief(query, "synthesis");
+          const conv = ctx.conversationContext || { recent_turns: ctx.recent_turns };
+          const query = resolveResearchQuery(utterance, conv);
+          const result = await buildResearchBrief(query, "synthesis", { conversationContext: conv });
           const brief = result?.brief;
           if (brief?.sources?.length) {
-            const citations = topPublicCitations(brief.sources);
-            const summary = briefToSpokenSummary(brief);
-            const lead = result.notice || `Summary from ${brief.sources.length} retrieved source${brief.sources.length === 1 ? "" : "s"}.`;
+            const citations = topPublicCitations(brief.sources, Math.min(8, brief.sources.length));
+            const body = result.response_text || briefToSpokenSummary(brief);
+            const text = mergeNoticeAndBody(result.notice, body);
             return {
-              text: summary ? `${lead}\n\n${summary}` : lead,
+              text,
               mcpUsed: result?.retrieval?.pubmedVia === "mcp",
               citations,
               researchUsed: true,
             };
           }
           if (result?.accepted) {
-            return result.notice || "PubMed returned no matching papers. Try a narrower medical topic.";
+            return result.notice || "PubMed returned no matching papers. Try a narrower topic or one of the suggested research areas.";
           }
-          return result?.notice || "PubMed search rejected this query. Try a specific medical topic.";
+          return result?.notice || "I could not run PubMed for that phrasing. Name a health-sciences topic or ask for recent papers on it.";
         } catch (err) {
           console.error("research agent failed", err.message);
           return "PubMed retrieval failed before papers could be returned. Please try again in a moment.";

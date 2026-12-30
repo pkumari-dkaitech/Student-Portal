@@ -6,6 +6,23 @@
 
 import { searchPubMed } from "./pubmedFetch.mjs";
 import { mcpToolsEnabled, searchPubMedViaMcp } from "./mcp/mcpClient.mjs";
+import {
+  broadHealthResearchQuery,
+  isHealthcareLearningQuery,
+  primaryHealthcareDomain,
+  suggestedResearchAreas,
+} from "./ava/domainClassification.mjs";
+import {
+  extractTopicFromHistory,
+  resolveContextualUtterance,
+} from "./ava/conversationContext.mjs";
+import { classifyResearchInteraction } from "./ava/researchRouting.mjs";
+import { rankPubMedSources } from "./ava/pubmedRanking.mjs";
+import {
+  formatBroadResearchLead,
+  formatResearchBriefUnified,
+  mergeNoticeAndBody,
+} from "./ava/researchPresentation.mjs";
 
 const MAX_ANSWERS = 8;
 const MAX_QUERY_CHARS = 1000;
@@ -33,12 +50,6 @@ const MEDICAL_DOMAINS = [
   "heart.org",
   "nature.com",
 ];
-
-const CLINICAL =
-  /\b(?:mechanism|pathophysiolog\w*|diagnos\w*|differential|treatments?|management|doses?|dosage|dosing|contraindicat\w*|adverse effects?|side effects?|guidelines?|symptoms?|etiolog\w*|prognosis|pharmacolog\w*|anatom\w*|physiolog\w*|workup|screening|therap\w*|heart failure|anemia|asthma|ace inhibitors?)\b/i;
-
-const MEDICAL =
-  /\b(?:diabet\w*|heart|cardiac|cardio\w*|kidney|renal|liver|hepat\w*|lung|pulmonary|asthma|pneumonia|brain|neuro\w*|cancer|infection|sepsis|antibiotic|vaccine|pharmac\w*|drug|medication|medicine|symptom|disease|diagnos\w*|clinical|patient|therap\w*|anemi\w*|blood|pathophysiolog\w*|hypertension|myocard\w*|ace inhibitors?|nsaids?|statins?|mbbs|usmle|healthcare|medical|medicine|gynecolog\w*|obstetr\w*|gynaec\w*|endometr\w*|fertility|reproductive)\b/i;
 
 const RESEARCH_INTENT =
   /\b(?:research|reserch|papers?|pprs?|publications?|pubmed|evidence(?:-based)?|literature|journals?|citations?|sources?|studies|clinical trials?|randomi[sz]ed|rcts?|systematic reviews?|meta-?analys(?:is|es)|guidelines?|recent findings?|latest (?:findings?|studies|research)|fetch)\b/i;
@@ -86,7 +97,7 @@ export function normalizeResearchQuery(raw) {
     const topicSentence = text
       .split(/[.!?]+/)
       .map((part) => part.trim())
-      .find((part) => part && MEDICAL.test(part) && !RESEARCH_INTENT.test(part));
+      .find((part) => part && isHealthcareLearningQuery(part, part) && !RESEARCH_INTENT.test(part));
     if (topicSentence) return finalizeResearchTopic(topicSentence.replace(/^(?:and|also)\s+/i, "").trim());
     const onMatches = [...text.matchAll(/\bon\s+([a-z][a-z0-9\s\-/]{2,80})/gi)];
     const topic =
@@ -102,27 +113,34 @@ export function normalizeResearchQuery(raw) {
 const GENERIC_RESEARCH_TOPIC = /^(research|papers?|pprs|pubmed|literature|recent)$/i;
 
 function isMedicalQuery(query, rawUtterance = query) {
-  const text = fixMedicalTypos(String(query || "")).toLowerCase().replace(/\s+/g, " ").trim();
-  const raw = fixMedicalTypos(String(rawUtterance || "")).toLowerCase();
-  if (!text) return false;
-  if (/^(?:hi|hello|hey|thanks|thank you)[.!? ]*$/i.test(text)) return false;
-  if (CLINICAL.test(text) || MEDICAL.test(text)) return true;
-  const normalized = normalizeResearchQuery(rawUtterance);
-  if (RESEARCH_INTENT.test(raw) && MEDICAL.test(normalized)) return true;
-  return false;
+  return isHealthcareLearningQuery(String(query || ""), String(rawUtterance || query || ""));
 }
 
 /** PubMed query for AVA research turns; reuses prior user topic when the latest line is only “fetch papers”. */
 export function resolveResearchQuery(utterance, conversationContext = null) {
-  const raw = fixMedicalTypos(String(utterance || "").trim());
+  const turns = conversationContext?.recentTurns || conversationContext?.recent_turns || [];
+  const contextual = resolveContextualUtterance(utterance, turns);
+  const raw = fixMedicalTypos(String(contextual || utterance || "").trim());
   let query = normalizeResearchQuery(raw);
   if (query && isMedicalQuery(query, raw) && !GENERIC_RESEARCH_TOPIC.test(query)) return query;
-  const turns = conversationContext?.recentTurns || conversationContext?.recent_turns || [];
+
+  const fromHistory = extractTopicFromHistory(turns, { preferResearch: true });
+  if (fromHistory) {
+    const prior = normalizeResearchQuery(fromHistory);
+    if (prior && !GENERIC_RESEARCH_TOPIC.test(prior)) return prior;
+  }
+
   for (let i = turns.length - 1; i >= 0; i -= 1) {
     const turn = turns[i];
     if (turn?.role !== "user") continue;
     const prior = normalizeResearchQuery(turn.content);
     if (prior && isMedicalQuery(prior, turn.content) && !GENERIC_RESEARCH_TOPIC.test(prior)) return prior;
+  }
+
+  if (RESEARCH_INTENT.test(raw) && (!query || GENERIC_RESEARCH_TOPIC.test(query))) {
+    const domain = primaryHealthcareDomain(raw);
+    if (domain) return normalizeResearchQuery(domain.label) || broadHealthResearchQuery(raw);
+    return broadHealthResearchQuery(`${raw} ${extractTopicFromHistory(turns)}`.trim());
   }
   return query;
 }
@@ -138,7 +156,7 @@ function hostAllowed(url) {
 }
 
 const RESEARCH_DISCLAIMER =
-  "Educational study aid only. Claims are kept only when their citation was retrieved from PubMed or another medical source. This is not a diagnosis or clinical advice.";
+  "Educational use only — verify primary sources before clinical application.";
 
 async function fetchPubMedSources(query) {
   if (mcpToolsEnabled()) {
@@ -585,7 +603,7 @@ async function retrieveMedicalSources(query) {
   let pubmedFailed = false;
   try {
     const row = await fetchPubMedSources(query);
-    pubmed = row.sources;
+    pubmed = rankPubMedSources(row.sources, query);
     pubmedVia = row.via;
   } catch (err) {
     pubmedFailed = true;
@@ -596,8 +614,9 @@ async function retrieveMedicalSources(query) {
   } catch (err) {
     console.error("tavily search failed", err.message);
   }
+  const merged = mergeSources(pubmed, tavily);
   return {
-    sources: mergeSources(pubmed, tavily),
+    sources: rankPubMedSources(merged, query),
     pubmedCount: pubmed.length,
     pubmedFailed,
     pubmedVia,
@@ -608,15 +627,20 @@ function emptyResearch(accepted, notice, query, mode) {
   return { accepted, notice, query, mode, brief: null };
 }
 
-export async function buildResearchBrief(rawQuery, rawMode) {
+export async function buildResearchBrief(rawQuery, rawMode, options = {}) {
   const mode = rawMode === "protocol" ? "protocol" : "synthesis";
-  const query = resolveResearchQuery(rawQuery);
-  if (!query) return emptyResearch(false, "Enter a medical research question.", "", mode);
+  const conversationContext = options.conversationContext || null;
+  const routing = options.routing || classifyResearchInteraction(rawQuery, conversationContext || {});
+  const query = resolveResearchQuery(rawQuery, conversationContext);
+  if (!query) return emptyResearch(false, "Enter a health-sciences research question or topic.", "", mode);
   if (query.length > MAX_QUERY_CHARS) return emptyResearch(false, "That question is too long.", query, mode);
-  if (!isMedicalQuery(query, rawQuery)) {
+  if (!isMedicalQuery(query, rawQuery) && !routing.invoke_research_tools) {
+    const areas = suggestedResearchAreas(`${rawQuery} ${query}`);
     return emptyResearch(
       false,
-      "Add a medical topic (for example gynecology, cardiology, or diabetes) so I can search PubMed.",
+      areas.length
+        ? `Name a specific topic in ${areas.join(", ")}, or ask for “recent papers on …”.`
+        : "Name a health-sciences topic (clinical, neuroscience, psychology, or public health) to search PubMed.",
       query,
       mode,
     );
@@ -644,25 +668,36 @@ export async function buildResearchBrief(rawQuery, rawMode) {
   const title = drafted?.title || query.slice(0, 180);
   const pubmedCount = retrieved.sources.filter((source) => /pubmed\.ncbi\.nlm\.nih\.gov/i.test(source.url)).length;
   const sourceLabel = `${retrieved.sources.length} retrieved source${retrieved.sources.length === 1 ? "" : "s"}`;
+  const broadLead =
+    GENERIC_RESEARCH_TOPIC.test(normalizeResearchQuery(rawQuery)) || GENERIC_RESEARCH_TOPIC.test(query)
+      ? formatBroadResearchLead(query, suggestedResearchAreas(`${rawQuery} ${query}`))
+      : "";
   if (retrieved.pubmedVia === "mcp") {
     console.info("research retrieval: PubMed through MCP", { query, pubmedCount });
   }
+  const brief = {
+    title,
+    sources: retrieved.sources.map(publicSource),
+    body,
+    disclaimer: RESEARCH_DISCLAIMER,
+  };
+  const unifiedText = formatResearchBriefUnified(brief, query);
+
   return {
     accepted: true,
-    notice: drafted
-      ? `Cited brief from ${sourceLabel} (${pubmedCount} PubMed).`
-      : pubmedCount > 0
-        ? `PubMed returned ${pubmedCount} paper${pubmedCount === 1 ? "" : "s"}. Claims quote the retrieved records.`
-        : `Retrieved ${sourceLabel}. Claims quote the retrieved records.`,
+    notice: mergeNoticeAndBody(
+      broadLead,
+      drafted
+        ? `Cited brief from ${sourceLabel} (${pubmedCount} PubMed).`
+        : pubmedCount > 0
+          ? `PubMed returned ${pubmedCount} paper${pubmedCount === 1 ? "" : "s"}. Each claim maps to a retrieved record.`
+          : `Retrieved ${sourceLabel}. Each claim maps to a retrieved record.`,
+    ),
     retrieval: { pubmedVia: retrieved.pubmedVia },
     query,
     mode,
-    brief: {
-      title,
-      sources: retrieved.sources.map(publicSource),
-      body,
-      disclaimer: RESEARCH_DISCLAIMER,
-    },
+    brief,
+    response_text: unifiedText,
   };
 }
 
@@ -677,7 +712,7 @@ export async function runMedicalSearch(rawQuery) {
   if (!isMedicalQuery(query)) {
     return {
       accepted: false,
-      notice: "This feature only answers medical and healthcare questions.",
+      notice: "This search covers health-sciences topics (clinical care, neuroscience, psychology, public health, and related fields).",
       query,
       answers: [],
     };

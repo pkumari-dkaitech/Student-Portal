@@ -192,7 +192,10 @@ export async function handleOrchestratedTurn({
     return startQuizForTopic(priorTopics.join(" — "), { learning, user, store, chatJson, deps });
   }
 
-  const preWorkflow = detectWorkflow(utterance, { activeQuiz: learning.active_quiz });
+  const preWorkflow = detectWorkflow(utterance, {
+    activeQuiz: learning.active_quiz,
+    recentTurns: conversationContext?.recent_turns || conversationContext?.recentTurns,
+  });
   const profileQuestion = /\b(?:what are my interests|who am i|what is my profile|my profile)\b/i.test(utterance);
   const tutorCtx = { ...ctx, active_quiz: learning.active_quiz };
   if (
@@ -327,7 +330,10 @@ export async function handleOrchestratedTurn({
       learning: { weak_topics: [] },
     };
   }
-  const workflow = detectWorkflow(utterance, { activeQuiz: learning.active_quiz });
+  const workflow = detectWorkflow(utterance, {
+    activeQuiz: learning.active_quiz,
+    recentTurns: conversationContext?.recent_turns || conversationContext?.recentTurns,
+  });
   if (workflow.clearQuiz && learning.active_quiz) {
     learning.active_quiz = null;
     if (typeof deps.saveAvaLearning === "function") await deps.saveAvaLearning(user.user_id, learning);

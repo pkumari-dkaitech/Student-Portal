@@ -1,6 +1,11 @@
 /**
  * Structured turn intent: rules first, optional LLM with recent chat context.
  */
+import { enrichUtteranceWithRecentContext } from "../ava/conversationContext.mjs";
+import { classifyResearchInteraction, InteractionMode } from "../ava/researchRouting.mjs";
+
+export { enrichUtteranceWithRecentContext };
+
 const INTENTS = new Set(["quiz", "roadmap", "profile_update", "progress", "research", "clarify", "general"]);
 
 export function researchTopicsFromContext(ctx = {}) {
@@ -43,23 +48,6 @@ export function shouldAnswerImmediately(utterance, ctx = {}) {
   if (isStraightforwardStudyQuestion(utterance, ctx)) return true;
   const ruled = ruleClassifyTurnIntent(utterance, ctx);
   return ruled.intent === "general" && ruled.confidence >= 0.9;
-}
-
-/** Short follow-ups inherit topic from the last assistant turn. */
-export function enrichUtteranceWithRecentContext(utterance, recentTurns = []) {
-  const u = String(utterance || "").trim();
-  if (u.length > 96) return u;
-  const lastAssistant = [...(recentTurns || [])].reverse().find((row) => row.role === "assistant" || row.role === "ava");
-  if (!lastAssistant) return u;
-  const needsContext =
-    u.length < 72
-    && /\b(yes|yeah|sure|ok|that|those|it|this|mechanism|deeper|more|second|first|exam|management|diagnos)\b/i.test(u);
-  if (!needsContext) return u;
-  return (
-    `Continue from your previous reply (use it for context; do not ask what topic they mean).\n\n` +
-    `Your last message:\n${String(lastAssistant.content || "").slice(0, 500)}\n\n` +
-    `Student now:\n${u}`
-  );
 }
 
 /** Direct teaching questions must reach the tutor, not clarify / research-history shortcuts. */
@@ -147,6 +135,21 @@ export function ruleClassifyTurnIntent(utterance, ctx = {}) {
 
   if (isResearchHistoryRecall(text)) {
     return { intent: "research", topic_source: "history", topic: "", confidence: 0.8, clarify_question: "" };
+  }
+
+  const interaction = classifyResearchInteraction(text, { recent_turns: ctx.recent_turns || ctx.recentTurns });
+  if (interaction.mode === InteractionMode.CAPABILITY_QUESTION) {
+    return { intent: "general", topic_source: "none", topic: "", confidence: 0.92, clarify_question: "" };
+  }
+  if (interaction.invoke_research_tools && !isTeachOrExplainRequest(text)) {
+    return {
+      intent: "research",
+      topic_source: "explicit",
+      topic: String(interaction.topic || "").slice(0, 120),
+      confidence: 0.86,
+      clarify_question: "",
+      interaction_mode: interaction.mode,
+    };
   }
 
   return { intent: "general", topic_source: "none", topic: "", confidence: 0.4, clarify_question: "" };

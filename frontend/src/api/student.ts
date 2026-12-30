@@ -193,6 +193,20 @@ export async function fetchCommunityNotifications(): Promise<CommunityNotificati
   return response.data.notifications;
 }
 
+export async function dismissCommunityNotification(notificationId: string): Promise<void> {
+  const path = `/api/student/community/notifications/${encodeURIComponent(notificationId)}`;
+  try {
+    await apiClient.delete(path);
+  } catch (error) {
+    const status = (error as { response?: { status?: number } })?.response?.status;
+    if (status !== 404 && status !== 405) {
+      await apiClient.post(`${path}/dismiss`);
+      return;
+    }
+    throw error;
+  }
+}
+
 export async function fetchChannelMessages(
   channelSlug: string,
   signal?: AbortSignal,
