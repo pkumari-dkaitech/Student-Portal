@@ -43,7 +43,6 @@ const OVERVIEW_QUESTION =
   "Write for medical students: short sentences in Summary, bullets elsewhere, plain-language term glosses, exam-relevant facts only from the document.";
 
 const SUGGESTIONS = [
-  `${SIMPLE_EXPLANATION_MARKER}\nUsing only this uploaded document, explain the main topic in very simple language for a junior medical student. Use short sentences and bullets; explain jargon in plain words.`,
   "Summarize the selected sources",
   "What are the key findings?",
   "Explain the important concepts",
