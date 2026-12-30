@@ -22,6 +22,7 @@ function openaiConfigured() {
 
 function sniffAudioContainer(data) {
   if (!data?.length || data.length < 12) return null;
+  if (data.toString("ascii", 0, 3) === "ID3") return { ext: ".mp3", mime: "audio/mpeg" };
   if (data[0] === 0x1a && data[1] === 0x45 && data[2] === 0xdf && data[3] === 0xa3) {
     return { ext: ".webm", mime: "audio/webm" };
   }

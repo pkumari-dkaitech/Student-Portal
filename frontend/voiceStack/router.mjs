@@ -1,4 +1,4 @@
-import { shouldBindToUploadedDocuments } from "../studyMaterial.mjs";
+import { shouldAutoRouteLectureToDocument, shouldBindToUploadedDocuments } from "../studyMaterial.mjs";
 
 const ROUTER_SYSTEM = `You route one medical-student voice turn. Given STUDENT_BRIEF JSON, output a single JSON object:
 { "intent": string, "risk": "low"|"medium"|"high", "agents": string[], "token_budget": number, "resolved_utterance": string, "topic": string }
@@ -29,6 +29,7 @@ const DOCUMENT_QUERY = /\b(this|that|the|my|uploaded|attached)\s+(document|pdf|f
 function documentRequested(plan, brief) {
   const utterance = brief?.utterance || plan?.resolved_utterance || "";
   const files = brief?.active_files || [];
+  if (shouldAutoRouteLectureToDocument(utterance, files)) return true;
   if (shouldBindToUploadedDocuments(utterance, files)) return true;
   return DOCUMENT_QUERY.test(utterance);
 }

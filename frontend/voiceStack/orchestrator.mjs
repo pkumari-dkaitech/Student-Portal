@@ -12,7 +12,7 @@ import {
   shouldAnswerImmediately,
 } from "./turnIntent.mjs";
 import { DOCUMENT_UNAVAILABLE } from "../documentGrounding.mjs";
-import { expandDocumentFollowUp, shouldBindToUploadedDocuments } from "../studyMaterial.mjs";
+import { expandDocumentFollowUp, shouldAutoRouteLectureToDocument, shouldBindToUploadedDocuments } from "../studyMaterial.mjs";
 import { topPublicCitations } from "../medicalSearch.mjs";
 import {
   formatQuizFeedback,
@@ -203,7 +203,7 @@ export async function handleOrchestratedTurn({
     && preWorkflow.id !== "research"
     && preWorkflow.id !== "drug"
     && preWorkflow.id !== "quiz_start"
-    && !shouldBindToUploadedDocuments(utterance, activeFiles)
+    && !shouldAutoRouteLectureToDocument(utterance, activeFiles)
     && (shouldAnswerImmediately(utterance, tutorCtx) || preWorkflow.id === "explain")
   ) {
     const agentRegistry = createVoiceAgents(deps);

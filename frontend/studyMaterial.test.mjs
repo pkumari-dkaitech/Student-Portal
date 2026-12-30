@@ -28,5 +28,8 @@ assert.deepEqual(mergeActiveFiles(["a.pdf"], ["b.pdf"]), ["a.pdf", "b.pdf"]);
 assert.equal(shouldBindToUploadedDocuments("What is Cardiology?", ["sterling.pdf"]), false);
 assert.equal(shouldBindToUploadedDocuments("Summarize this report", ["sterling.pdf"]), true);
 assert.equal(shouldBindToUploadedDocuments("Explain my uploaded PDF", ["sterling.pdf"]), true);
+assert.equal(shouldBindToUploadedDocuments("Quiz me on this lecture", ["note:abc"]), true);
+assert.equal(shouldBindToUploadedDocuments("tell me more?", ["lecture.pdf"]), true);
+assert.equal(shouldBindToUploadedDocuments("hello there", ["lecture.pdf"]), false);
 
 console.log("studyMaterial.test.mjs: ok");

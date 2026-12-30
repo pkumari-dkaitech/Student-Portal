@@ -7,8 +7,11 @@
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import { MEDIA_KIND, sanitizeTextForLlm, sniffMediaKind } from "./avaContentGuard.mjs";
+import { extractDocumentText } from "./documentExtract.mjs";
 import { answerFromSharedDocument, parseStudentQuestion } from "./documentGrounding.mjs";
 import { normalizeExtractedDocumentText } from "./documentTextNormalize.mjs";
+import { transcribeClip } from "./voiceTranscribe.mjs";
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const MAX_EXCERPT = 20_000;
@@ -92,13 +95,47 @@ export function validateAnalyserUpload(data, filename, contentType) {
     }
     return { kind: "pdf", safeName: safeName.endsWith(".pdf") ? safeName : `${safeName}.pdf`, mediaType: "application/pdf" };
   }
-  if (extension === ".txt" || media === "text/plain") {
+  if (extension === ".txt" || extension === ".md" || media === "text/plain") {
+    if (sniffMediaKind(data, safeName, media) === MEDIA_KIND.AUDIO || sniffMediaKind(data, safeName, media) === MEDIA_KIND.VIDEO) {
+      const err = new Error("That file is audio or video, not plain text. Upload it as media to transcribe, or use a PDF.");
+      err.statusCode = 400;
+      throw err;
+    }
     if (!looksLikeText(data)) {
       const err = new Error("That text file could not be read.");
       err.statusCode = 400;
       throw err;
     }
-    return { kind: "note", safeName: safeName.endsWith(".txt") ? safeName : `${safeName}.txt`, mediaType: "text/plain" };
+    const ext = extension === ".md" ? ".md" : ".txt";
+    return { kind: "note", safeName: safeName.endsWith(ext) ? safeName : `${safeName}${ext}`, mediaType: "text/plain" };
+  }
+  if (extension === ".docx" || media === "application/vnd.openxmlformats-officedocument.wordprocessingml.document") {
+    if (sniffMediaKind(data, safeName, media) !== MEDIA_KIND.DOCX && !data.subarray(0, 2).equals(Buffer.from("PK"))) {
+      const err = new Error("That Word document looks invalid.");
+      err.statusCode = 400;
+      throw err;
+    }
+    return {
+      kind: "docx",
+      safeName: safeName.endsWith(".docx") ? safeName : `${safeName}.docx`,
+      mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    };
+  }
+  if (
+    media.startsWith("audio/")
+    || media.startsWith("video/")
+    || /\.(mp3|m4a|wav|ogg|webm|mp4|mov)$/i.test(extension)
+  ) {
+    const sniffed = sniffMediaKind(data, safeName, media);
+    if (sniffed === MEDIA_KIND.AUDIO) {
+      return { kind: "audio", safeName, mediaType: media || "audio/mpeg" };
+    }
+    if (sniffed === MEDIA_KIND.VIDEO) {
+      return { kind: "video", safeName, mediaType: media || "video/mp4" };
+    }
+    const err = new Error("Upload a recognizable audio or video file for transcription.");
+    err.statusCode = 400;
+    throw err;
   }
   if (extension === ".png" || media === "image/png") {
     if (!data.subarray(0, 8).equals(PNG_MAGIC)) {
@@ -125,9 +162,30 @@ export function validateAnalyserUpload(data, filename, contentType) {
     }
     return { kind: "image", safeName: safeName.endsWith(".webp") ? safeName : `${safeName}.webp`, mediaType: "image/webp" };
   }
-  const err = new Error("Upload a PDF, text file, or image (PNG/JPEG/WebP).");
+  const err = new Error("Upload a PDF, DOCX, text file, image, or audio/video lecture to transcribe.");
   err.statusCode = 400;
   throw err;
+}
+
+/** Text for analyser / study decks — never raw media bytes. */
+export async function extractedTextFromUpload(validated, data, opts = {}) {
+  if (validated.kind === "audio" || validated.kind === "video") {
+    const transcript = await transcribeClip(data, {
+      filename: validated.safeName,
+      contentType: validated.mediaType,
+      language: opts.language || "en",
+    });
+    const text = sanitizeTextForLlm(`[Transcript — ${validated.safeName}]\n\n${transcript}`, { label: "Transcription" });
+    return { text, pageCount: 1, source: "transcript" };
+  }
+  const mediaKind =
+    validated.kind === "pdf" ? MEDIA_KIND.PDF : validated.kind === "docx" ? MEDIA_KIND.DOCX : MEDIA_KIND.TEXT;
+  const { text, pageCount } = await extractDocumentText(data, {
+    filename: validated.safeName,
+    contentType: validated.mediaType,
+    kind: mediaKind,
+  });
+  return { text, pageCount, source: "extract" };
 }
 
 export function storeAnalyserFile(data, ownerId, safeName) {
@@ -211,24 +269,23 @@ function finalizeExtractedText(text) {
   return normalizeExtractedDocumentText(String(text || "")).slice(0, MAX_EXCERPT);
 }
 
-export async function excerptFromUpload(kind, data) {
-  if (kind === "note") {
-    return { text: finalizeExtractedText(data.toString("utf8")), pageCount: 1 };
+export async function excerptFromUpload(kind, data, opts = {}) {
+  const validated = {
+    kind,
+    safeName: opts.filename || (kind === "pdf" ? "document.pdf" : "notes.txt"),
+    mediaType: opts.contentType || (kind === "pdf" ? "application/pdf" : "text/plain"),
+  };
+  if (kind === "audio" || kind === "video") {
+    return extractedTextFromUpload(validated, data, opts);
   }
-  if (kind === "pdf") {
-    try {
-      // Import the library entry (not package root — root runs a demo PDF on load).
-      const mod = await import("pdf-parse/lib/pdf-parse.js");
-      const pdfParse = mod.default || mod;
-      const parsed = await pdfParse(data);
-      const text = finalizeExtractedText(parsed?.text || "");
-      const fallback = extractPdfText(data);
-      return { text: text || fallback, pageCount: parsed?.numpages || null };
-    } catch (err) {
-      console.error("pdf-parse failed; using lightweight extractor", err.message);
-      const text = extractPdfText(data);
-      return { text, pageCount: null };
-    }
+  if (kind === "pdf" || kind === "note" || kind === "docx") {
+    const mediaKind = kind === "pdf" ? MEDIA_KIND.PDF : kind === "docx" ? MEDIA_KIND.DOCX : MEDIA_KIND.TEXT;
+    const { text, pageCount } = await extractDocumentText(data, {
+      filename: validated.safeName,
+      contentType: validated.mediaType,
+      kind: mediaKind,
+    });
+    return { text: finalizeExtractedText(text), pageCount };
   }
   return { text: "", pageCount: null };
 }
