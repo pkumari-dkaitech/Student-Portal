@@ -89,6 +89,27 @@ export function flushStore() {
   return persistChain;
 }
 
+/** Wait for the in-flight Postgres/file persist after writeStore (reports, moderation). */
+export async function flushStoreNow() {
+  await persistChain;
+}
+
+/** Persist immediately; throws if Postgres account save fails. */
+export async function persistStoreNow(data) {
+  memory = normalize(data);
+  if (communityDbEnabled()) {
+    const ok = await saveAccountDocument(memory);
+    if (!ok) {
+      const err = new Error("account store save failed");
+      throw err;
+    }
+    return memory;
+  }
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.writeFileSync(storePath, JSON.stringify(memory, null, 2));
+  return memory;
+}
+
 export function findUserByEmail(email) {
   const store = readStore();
   const key = String(email || "").trim().toLowerCase();

@@ -94,6 +94,7 @@ export function readModerationWarning(error: unknown): CommunityModerationWarnin
 export async function reportCommunityMessage(payload: {
   channel_slug: string;
   message_id: string;
+  author_id?: string;
   reason: CommunityReportReason;
   description?: string;
 }, signal?: AbortSignal) {
@@ -102,6 +103,8 @@ export async function reportCommunityMessage(payload: {
     message_id: payload.message_id,
     reason: payload.reason,
   };
+  const authorId = payload.author_id?.trim();
+  if (authorId) body.author_id = authorId;
   const description = payload.description?.trim();
   if (description) body.description = description;
   await apiClient.post(`${PREFIX}/reports`, body, { signal });
