@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Menu, Moon, Sun, X } from "lucide-react";
+import { CommunityNotificationBell } from "./components/community/CommunityNotificationBell";
+import { useCommunityNotificationAlerts } from "./components/community/useCommunityNotificationAlerts";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useTheme } from "../../contexts/ThemeContext";
 import AnatomyExplorer from "./components/AnatomyExplorer";
@@ -51,6 +53,7 @@ const StudentHeader: React.FC<{ open: boolean; onOpen: () => void }> = ({ open, 
   const { pathname } = useLocation();
   const { profile } = useStudentSession();
   const { theme, toggleTheme } = useTheme();
+  const { count: notificationCount } = useCommunityNotificationAlerts();
   const title =
     pathname.startsWith(STUDENT_PATHS.community) || pathname.startsWith("/student/communities")
       ? "Communities"
@@ -72,6 +75,7 @@ const StudentHeader: React.FC<{ open: boolean; onOpen: () => void }> = ({ open, 
         </p>
         <h1 className="truncate text-base font-semibold">{title}</h1>
       </div>
+      <CommunityNotificationBell variant="header" count={notificationCount} />
       <button
         type="button"
         onClick={toggleTheme}

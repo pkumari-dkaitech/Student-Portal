@@ -199,7 +199,6 @@ export default function DirectConversation({
   };
   const seenLabel = seen && Number.isFinite(Date.parse(seen))
     ? `Last seen ${relativeTime(seen).replace(/^Just now$/, "just now")}` : "Offline";
-
   return (
     <div className="flex min-h-0 min-w-0 flex-col">
       <header className="relative z-30 flex shrink-0 items-center gap-1 border-b border-[var(--sp-line)] bg-[var(--sp-surface)] px-2 py-2 sm:gap-2 sm:px-4">
