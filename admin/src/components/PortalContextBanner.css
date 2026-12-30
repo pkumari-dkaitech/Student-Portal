@@ -1,0 +1,49 @@
+.portal-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 20px;
+  margin-bottom: 20px;
+  padding: 16px 18px;
+  border-radius: var(--radius-md);
+  background: linear-gradient(135deg, #0b1e3f, #1d63ed);
+  color: #f8fafc;
+}
+
+.portal-banner__eyebrow {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: rgba(248, 250, 252, 0.75);
+}
+
+.portal-banner__title {
+  margin: 4px 0 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.portal-banner__detail {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: rgba(248, 250, 252, 0.88);
+  max-width: 520px;
+}
+
+.portal-banner__link {
+  flex-shrink: 0;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: #fff;
+  color: #0b1e3f;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.portal-banner__link:hover {
+  background: #dbeafe;
+}
