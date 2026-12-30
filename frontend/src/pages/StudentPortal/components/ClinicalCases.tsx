@@ -25,6 +25,7 @@ import {
 } from "../types";
 import { relativeTime } from "../ui/format";
 import { card } from "../ui/tokens";
+import { ChatDialog } from "./personalChat/ChatControls";
 
 const STEPS = ["Opening & Vitals", "History & Exam", "Diagnostic Workup", "Differential & Management Debrief"];
 
@@ -54,6 +55,7 @@ const ClinicalCases: React.FC = () => {
   const [management, setManagement] = useState("");
   const [busy, setBusy] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<StudentCaseSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const loadLibrary = async () => {
@@ -97,14 +99,15 @@ const ClinicalCases: React.FC = () => {
     }
   };
 
-  const removeCase = async (item: StudentCaseSummary) => {
-    if (busy || deletingId) return;
-    if (!window.confirm(`Delete “${item.title}”? This cannot be undone.`)) return;
+  const confirmRemoveCase = async () => {
+    const item = pendingDelete;
+    if (!item || busy || deletingId) return;
     setDeletingId(item.id);
     setError(null);
     try {
       await deleteStudentCase(item.id);
       setCases((rows) => rows.filter((row) => row.id !== item.id));
+      setPendingDelete(null);
     } catch (err) {
       setError(errorText(err, "That case could not be deleted."));
     } finally {
@@ -280,7 +283,7 @@ const ClinicalCases: React.FC = () => {
                   type="button"
                   aria-label={`Delete ${item.title}`}
                   disabled={Boolean(deletingId) || busy}
-                  onClick={() => void removeCase(item)}
+                  onClick={() => setPendingDelete(item)}
                   className="mt-3 inline-flex shrink-0 items-center rounded-lg px-2 py-1 text-sm font-semibold text-red-600 hover:bg-[var(--sp-bg)] disabled:opacity-50"
                 >
                   {deletingId === item.id ? "Deleting…" : "Delete"}
@@ -290,6 +293,37 @@ const ClinicalCases: React.FC = () => {
           </ul>
         )}
       </section>
+      {pendingDelete && (
+        <ChatDialog
+          title="Delete case?"
+          close={() => !deletingId && setPendingDelete(null)}
+          dismissible={!deletingId}
+        >
+          <p className="text-sm leading-6 text-[var(--sp-ink-soft)]">
+            Delete{" "}
+            <span className="font-semibold text-[var(--sp-ink)]">&ldquo;{pendingDelete.title}&rdquo;</span>? This cannot
+            be undone.
+          </p>
+          <div className="mt-4 flex flex-wrap justify-end gap-2">
+            <button
+              type="button"
+              className="rounded-xl border border-[var(--sp-line)] bg-[var(--sp-surface)] px-3 py-2 text-sm font-semibold text-[var(--sp-ink)] hover:bg-[var(--sp-bg)] disabled:opacity-40"
+              disabled={Boolean(deletingId)}
+              onClick={() => setPendingDelete(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="rounded-xl bg-red-600 px-3 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-40"
+              disabled={Boolean(deletingId)}
+              onClick={() => void confirmRemoveCase()}
+            >
+              {deletingId === pendingDelete.id ? "Deleting…" : "Delete case"}
+            </button>
+          </div>
+        </ChatDialog>
+      )}
     </div>
   );
 };

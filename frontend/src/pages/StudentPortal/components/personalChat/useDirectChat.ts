@@ -227,12 +227,14 @@ export function useDirectChat(accountId: string | undefined, activeId: string | 
 
   const presenceFor = (thread: StudentDirectThread) => {
     const realtime = presence[thread.classmate.id];
+    const expiryMs = [thread.presence_expires_at, realtime?.presence_expires_at]
+      .filter(Boolean)
+      .reduce((max, iso) => Math.max(max, Date.parse(iso!)), 0);
+    const online = expiryMs > now;
     const httpSeen = thread.last_seen_at;
     const eventSeen = realtime?.last_seen_at;
-    const useEvent = Boolean(realtime && (!httpSeen || (eventSeen && Date.parse(eventSeen) >= Date.parse(httpSeen))));
-    const seen = useEvent ? eventSeen ?? httpSeen : httpSeen;
-    const expiry = useEvent ? realtime?.presence_expires_at : thread.presence_expires_at;
-    return { online: !!expiry && Date.parse(expiry) > now, seen };
+    const seen = online ? null : eventSeen ?? httpSeen ?? null;
+    return { online, seen };
   };
   return {
     threads, remember, forget, refresh, resetConversation, typing, stopTyping, presenceFor,

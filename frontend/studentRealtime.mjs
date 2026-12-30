@@ -12,6 +12,8 @@ import { WebSocketServer } from "ws";
 
 const TICKET_TTL_MS = 60_000;
 const HEARTBEAT_MS = 12_000;
+const PRESENCE_TTL_MS = 90_000;
+const PRESENCE_REFRESH_MS = 30_000;
 
 const tickets = new Map(); // ticket -> { userId, expiresAt }
 const dmSockets = new Map(); // userId -> Set<WebSocket>
@@ -79,16 +81,41 @@ export function notifyDirectChanged(memberIds, threadId) {
   }
 }
 
-export function notifyDirectPresence(userId, active) {
-  const payload = {
+function presencePayload(userId, active) {
+  return {
     event: "dm.presence",
     user_id: userId,
     active: Boolean(active),
     last_seen_at: active ? null : new Date().toISOString(),
-    presence_expires_at: active ? new Date(Date.now() + 60_000).toISOString() : null,
+    presence_expires_at: active ? new Date(Date.now() + PRESENCE_TTL_MS).toISOString() : null,
   };
+}
+
+export function getDmPresenceFields(userId) {
+  const set = dmSockets.get(userId);
+  if (set?.size) {
+    return {
+      last_seen_at: null,
+      presence_expires_at: new Date(Date.now() + PRESENCE_TTL_MS).toISOString(),
+    };
+  }
+  return {
+    last_seen_at: null,
+    presence_expires_at: null,
+  };
+}
+
+export function notifyDirectPresence(userId, active) {
+  const payload = presencePayload(userId, active);
   for (const set of dmSockets.values()) {
     for (const ws of set) sendJson(ws, payload);
+  }
+}
+
+function snapshotPresenceForViewer(ws) {
+  for (const [peerId, set] of dmSockets) {
+    if (!set?.size) continue;
+    sendJson(ws, presencePayload(peerId, true));
   }
 }
 
@@ -185,6 +212,13 @@ export function attachStudentRealtime(server, { userFromSession, sessionCookie =
         trackDmSocket(userId, ws);
         notifyDirectPresence(userId, true);
         sendJson(ws, { event: "dm.ready" });
+        snapshotPresenceForViewer(ws);
+
+        const presenceHeartbeat = setInterval(() => {
+          if (ws.readyState !== 1) return;
+          if (!dmSockets.get(userId)?.has(ws)) return;
+          notifyDirectPresence(userId, true);
+        }, PRESENCE_REFRESH_MS);
 
         ws.on("message", (raw) => {
           let message;
@@ -211,8 +245,11 @@ export function attachStudentRealtime(server, { userFromSession, sessionCookie =
         });
 
         ws.on("close", () => {
+          clearInterval(presenceHeartbeat);
           untrackDmSocket(ws);
-          notifyDirectPresence(userId, false);
+          if (!dmSockets.get(userId)?.size) {
+            notifyDirectPresence(userId, false);
+          }
         });
       });
       return;
