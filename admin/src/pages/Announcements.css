@@ -1,0 +1,19 @@
+.announce-form-panel .panel__body {
+  max-width: 900px;
+}
+
+.announce-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.announce-form-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.panel-spaced {
+  margin-top: 20px;
+}

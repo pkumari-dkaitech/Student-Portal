@@ -18,6 +18,7 @@ Self-contained student academic workspace (React UI + Node student API), separat
 ```
 Student-portal/
   frontend/     React (Vite) student UI + anatomy models + Node API (server.mjs)
+  admin/        React (Vite) student admin dashboard (approvals, moderation UI prototype)
   api/          Optional Python entrypoint / Dockerfile (monorepo-style)
   render.yaml   Render Blueprint (single Node web service)
 ```
@@ -30,6 +31,15 @@ Student-portal/
 | Auth | Student register/login + `sp_session` httpOnly cookie |
 | Assets | `public/models/anatomy/*.glb`, `public/draco/gltf/*` (Draco decoder), `anatomyCatalog.json` |
 | API | Local Node routes in `server.mjs` + `studentApiRoutes.mjs` (`/auth/*`, `/api/student/*`) |
+| Admin UI | `admin/` — centralized approval queues mapped to each student portal surface (sample data; wire to `/api/admin/*` later) |
+
+### Student admin (local)
+
+```bash
+cd admin
+npm install
+npm run dev   # http://localhost:5173
+```
 
 ## Live Render stack
 
