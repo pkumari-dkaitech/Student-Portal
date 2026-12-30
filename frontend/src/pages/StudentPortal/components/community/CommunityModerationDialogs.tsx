@@ -65,7 +65,11 @@ export function ReportMessageDialog({ channelSlug, messageId, authorId, close, p
     if (!reason || reported) return;
     const details = description.trim();
     void run((signal) => reportCommunityMessage({
-      channel_slug: channelSlug, message_id: messageId, reason, ...(details ? { description: details } : {}),
+      channel_slug: channelSlug,
+      message_id: messageId,
+      author_id: authorId,
+      reason,
+      ...(details ? { description: details } : {}),
     }, signal), () => setReported(true), "Could not submit your report. Please try again.");
   };
 

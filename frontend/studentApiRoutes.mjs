@@ -9,6 +9,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import {
   flushStore,
+  persistStoreNow,
   publicProfile,
   readStore,
   recordStudentLogin,
@@ -490,15 +491,38 @@ function userMayAccessCommunityChannel(store, channel, userId) {
   );
 }
 
-async function findCommunityChannelMessage(store, slug, messageId) {
+function findCommunityChannelMessageInStore(store, slug, messageId) {
+  const normalizedSlug = String(slug || "").toLowerCase();
   const local = (store.channel_messages[slug] || []).find((row) => row.id === messageId);
   if (local) return local;
+  if (normalizedSlug && normalizedSlug !== slug) {
+    const alt = (store.channel_messages[normalizedSlug] || []).find((row) => row.id === messageId);
+    if (alt) return alt;
+  }
+  for (const bucket of Object.values(store.channel_messages || {})) {
+    const hit = (bucket || []).find((row) => row.id === messageId);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+async function findCommunityChannelMessage(store, slug, messageId) {
+  const id = sanitizeMessageId(messageId);
+  if (!id) return null;
+  const fromStore = findCommunityChannelMessageInStore(store, slug, id);
+  if (fromStore) return fromStore;
   if (!communityDbEnabled()) return null;
   try {
     await ensureCommunityDb();
-    const rows = await getCommunityMessagesByIds([messageId]);
-    return rows.find((row) => row.id === messageId && row.channel_slug === slug) || null;
-  } catch {
+    const rows = await getCommunityMessagesByIds([id]);
+    const row = rows.find((item) => item.id === id);
+    if (!row) return null;
+    const rowSlug = String(row.channel_slug || "").toLowerCase();
+    const reqSlug = String(slug || "").toLowerCase();
+    if (rowSlug && reqSlug && rowSlug !== reqSlug) return row;
+    return row;
+  } catch (err) {
+    console.error("community message lookup failed", err.message);
     return null;
   }
 }
@@ -2062,8 +2086,10 @@ export function mountStudentApiRoutes(app) {
     const store = await storeForRequest();
     const channel = store.channels[req.params.slug];
     if (!channel || channel.is_archived) return res.status(404).json({ detail: "Channel not found" });
+    const memberKey = `${channel.slug}:${user.user_id}`;
+    const hadMember = Boolean(store.channel_members[memberKey]?.status === "active");
     ensureMember(store, channel.slug, user.user_id, "member");
-    writeStore(store);
+    if (!hadMember) writeStore(store);
     let messages = (store.channel_messages[channel.slug] || []).slice(-100);
     if (communityDbEnabled()) {
       try {
@@ -2071,7 +2097,12 @@ export function mountStudentApiRoutes(app) {
         messages = await listCommunityMessages(channel.slug);
       } catch (err) {
         console.error("community message load failed", err.message);
-        return res.status(503).json({ detail: "Community chat database is unavailable." });
+        const fallback = (store.channel_messages[channel.slug] || []).slice(-100);
+        if (fallback.length) {
+          messages = fallback;
+        } else {
+          return res.status(503).json({ detail: "Community chat database is unavailable." });
+        }
       }
     }
     const visible = filterMessagesForModerationPreferences(
@@ -2173,8 +2204,9 @@ export function mountStudentApiRoutes(app) {
     if (!user) return;
     const reason = String(req.body?.reason || "").trim();
     const channelSlug = String(req.body?.channel_slug || "").trim().toLowerCase();
-    const messageId = String(req.body?.message_id || "").trim();
+    const messageId = sanitizeMessageId(req.body?.message_id);
     const description = String(req.body?.description || "").trim().slice(0, 2000) || null;
+    const fallbackAuthorId = String(req.body?.author_id || "").trim();
     if (!COMMUNITY_REPORT_REASONS.has(reason)) {
       return res.status(400).json({ detail: "Invalid report reason." });
     }
@@ -2182,15 +2214,25 @@ export function mountStudentApiRoutes(app) {
       return res.status(400).json({ detail: "Channel and message are required." });
     }
     const store = ensureModerationStore(ensurePlatformChannels(await storeForRequest()));
-    const channel = store.channels[channelSlug];
+    let channel = store.channels[channelSlug];
     if (!channel || channel.is_archived) {
       return res.status(404).json({ detail: "Channel not found." });
     }
     if (!userMayAccessCommunityChannel(store, channel, user.user_id)) {
       return res.status(403).json({ detail: "Community access denied." });
     }
-    const message = await findCommunityChannelMessage(store, channelSlug, messageId);
+    let message = await findCommunityChannelMessage(store, channelSlug, messageId);
+    if (!message && fallbackAuthorId) {
+      if (fallbackAuthorId === user.user_id) {
+        return res.status(400).json({ detail: "You cannot report your own message." });
+      }
+      message = { id: messageId, body: "", author: { id: fallbackAuthorId, full_name: "Student" } };
+    }
     if (!message) return res.status(404).json({ detail: "Message not found." });
+    const messageSlug = String(message.channel_slug || "").toLowerCase();
+    if (messageSlug && messageSlug !== channelSlug && store.channels[messageSlug]) {
+      channel = store.channels[messageSlug];
+    }
     const outcome = submitCommunityReport(store, {
       reporterId: user.user_id,
       channel,
@@ -2200,7 +2242,12 @@ export function mountStudentApiRoutes(app) {
       description,
     });
     if (!outcome.ok) return res.status(outcome.status).json({ detail: outcome.detail });
-    writeStore(store);
+    try {
+      await persistStoreNow(store);
+    } catch (err) {
+      console.error("moderation report persist failed", err.message);
+      return res.status(503).json({ detail: "Could not save your report. Please try again." });
+    }
     notifyModerationChanged();
     return res.json({ report_id: outcome.report_id, status: outcome.status });
   });

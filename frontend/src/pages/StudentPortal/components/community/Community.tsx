@@ -1,11 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Bell, BookOpen, ChevronDown, Flag, Hash, Moon, Search, Shield, Sun, Users, X } from "lucide-react";
-import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
+import React, { useEffect, useRef, useState } from "react";
+import { BookOpen, ChevronDown, Flag, Hash, Moon, Search, Shield, Sun, Users, X } from "lucide-react";
+import { Navigate, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useTheme } from "../../../../contexts/ThemeContext";
-import { fetchCommunityNotifications } from "../../../../api/student";
 import { STUDENT_PATHS } from "../../routes";
+import { useCommunityNotificationAlerts } from "./useCommunityNotificationAlerts";
 import { useStudentSession } from "../../session";
-import type { CommunityNotificationItem } from "../../types";
 import { clockTime } from "../../ui/format";
 import ChannelChat from "./ChannelChat";
 import ChannelSidebar from "./ChannelSidebar";
@@ -28,6 +27,7 @@ const ChannelChatPane: React.FC<{ moderationRevision: number }> = React.memo(({ 
 const Community: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { profile } = useStudentSession();
   const { theme, toggleTheme } = useTheme();
   const [tab, setTab] = useState<CommunityTab>("communities");
@@ -35,7 +35,7 @@ const Community: React.FC = () => {
   const [roomsOpen, setRoomsOpen] = useState(false);
   const roomsTrigger = useRef<HTMLButtonElement>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [notifications, setNotifications] = useState<CommunityNotificationItem[]>([]);
+  const { items: notifications, refresh: loadAlerts } = useCommunityNotificationAlerts();
   const {
     history: moderationHistory,
     loading: moderationLoading,
@@ -55,26 +55,17 @@ const Community: React.FC = () => {
     }
   }, [location.pathname, profile?.id, tab]);
 
-  const loadAlerts = useCallback(() => {
-    if (document.hidden) return;
-    fetchCommunityNotifications()
-      .then((rows) => {
-        // General rooms are open — hide join-request noise from that space.
-        const next = rows.filter(
-          (note) => !(note.kind === "join_request" && note.channel_slug === "general"),
-        );
-        setNotifications((prev) =>
-          prev.length === next.length && prev.every((p, i) => p.id === next[i].id) ? prev : next,
-        );
-      })
-      .catch(() => {});
-  }, []);
-
   useEffect(() => {
+    if (searchParams.get("view") !== "notifications") return;
+    setTab("notifications");
+    setRoomsOpen(false);
     loadAlerts();
-    const timer = window.setInterval(loadAlerts, 15000);
-    return () => window.clearInterval(timer);
-  }, [loadAlerts]);
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete("view");
+      return next;
+    }, { replace: true });
+  }, [searchParams, loadAlerts, setSearchParams]);
 
   const tabClass = (active: boolean) =>
     [
@@ -104,23 +95,6 @@ const Community: React.FC = () => {
         >
           <Users size={15} />
           <span>Communities</span>
-        </button>
-        <button
-          type="button"
-          className={tabClass(tab === "notifications")}
-          onClick={() => {
-            setTab("notifications");
-            setRoomsOpen(false);
-            loadAlerts();
-          }}
-        >
-          <Bell size={15} />
-          <span>Notifications</span>
-          {notifications.length > 0 && (
-            <span className="rounded-full bg-[var(--sp-action-soft)] px-1.5 py-0.5 text-[11px] font-bold leading-none text-[var(--sp-action-soft-ink)]">
-              {notifications.length}
-            </span>
-          )}
         </button>
         <button
           type="button"
@@ -175,7 +149,7 @@ const Community: React.FC = () => {
                 setSearchQuery(e.target.value);
                 if (tab === "communities") setRoomsOpen(Boolean(e.target.value));
               }}
-              placeholder="Search rooms, specialties, alerts…"
+              placeholder="Search rooms and specialties…"
               aria-label="Search communities"
               className="w-full rounded-full border border-[var(--sp-line)] bg-[var(--sp-bg)] py-1.5 pl-8 pr-8 text-sm text-[var(--sp-ink)] outline-none focus:border-[var(--sp-action)]"
             />
@@ -254,7 +228,7 @@ const Community: React.FC = () => {
         />
       ) : tab === "guidelines" ? (
         <CommunityGuidelinesView />
-      ) : (
+      ) : tab === "notifications" ? (
         <div className="min-h-0 flex-1 overflow-y-auto p-5 sm:p-6">
           <h2 className="text-base font-semibold text-[var(--sp-ink)]">Notifications</h2>
           <p className="mt-1 text-sm text-[var(--sp-ink-soft)]">
@@ -293,7 +267,7 @@ const Community: React.FC = () => {
             </ul>
           )}
         </div>
-      )}
+      ) : null}
       {showGuidelinesModal && (
         <CommunityGuidelinesModal
           onAccept={() => {
