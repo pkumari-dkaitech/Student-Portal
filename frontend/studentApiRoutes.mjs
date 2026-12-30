@@ -23,7 +23,16 @@ import {
   getCommunityMessagesByIds,
   listCommunityActivityTimestamps,
   listCommunityMessages,
+  listRecentCommunityMessagesForViewer,
 } from "./communityDb.mjs";
+import {
+  COMMUNITY_REPORT_REASONS,
+  ensureModerationStoreFields,
+  filterMessagesForModerationPreferences,
+  listModerationHistoryForUser,
+  moderationPreferenceKey,
+  submitCommunityReport,
+} from "./communityModerationLocal.mjs";
 import {
   findMessageById,
   MAX_PINS_PER_USER,
@@ -52,6 +61,7 @@ import {
   attachRoomEventStream,
   issueRealtimeTicket,
   notifyDirectChanged,
+  notifyModerationChanged,
   notifyRoomChanged,
 } from "./studentRealtime.mjs";
 import { buildResearchBrief, runMedicalSearch } from "./medicalSearch.mjs";
@@ -306,9 +316,191 @@ function ensurePlatformChannels(store) {
 function ensureMember(store, slug, userId, role = "member") {
   const key = `${slug}:${userId}`;
   if (!store.channel_members[key]) {
-    store.channel_members[key] = { slug, user_id: userId, role, status: "active" };
+    const now = new Date().toISOString();
+    store.channel_members[key] = { slug, user_id: userId, role, status: "active", joined_at: now };
   }
   return store.channel_members[key];
+}
+
+const COMMUNITY_MOD_ROLES = new Set(["owner", "moderator"]);
+
+function userByUserId(store, userId) {
+  if (!store?.users) return null;
+  return Object.values(store.users).find((row) => row.user_id === userId) || null;
+}
+
+function communityRequesterCard(store, userId) {
+  const row = userByUserId(store, userId);
+  if (!row) return { full_name: "Student", institution: null };
+  const profile = publicProfile(row);
+  return { full_name: profile.full_name, institution: profile.institution || null };
+}
+
+function listMyJoinRequests(store, actor) {
+  ensurePlatformChannels(store);
+  const modSlugs = new Set();
+  for (const membership of Object.values(store.channel_members)) {
+    if (
+      membership.user_id === actor.user_id &&
+      membership.status === "active" &&
+      COMMUNITY_MOD_ROLES.has(String(membership.role || "member").toLowerCase())
+    ) {
+      modSlugs.add(membership.slug);
+    }
+  }
+
+  const incoming = [];
+  for (const membership of Object.values(store.channel_members)) {
+    if (membership.status !== "pending") continue;
+    const channel = store.channels[membership.slug];
+    if (!channel || channel.is_archived) continue;
+    if (!modSlugs.has(membership.slug)) continue;
+    const card = communityRequesterCard(store, membership.user_id);
+    const requestedAt = membership.requested_at || membership.joined_at || null;
+    incoming.push({
+      channel_id: channel.id,
+      channel_slug: channel.slug,
+      channel_name: channel.name,
+      user_id: membership.user_id,
+      requester_name: card.full_name,
+      requester_institution: card.institution,
+      requested_at: requestedAt,
+    });
+  }
+  incoming.sort((a, b) => String(b.requested_at || "").localeCompare(String(a.requested_at || "")));
+
+  const outgoing = [];
+  for (const membership of Object.values(store.channel_members)) {
+    if (membership.user_id !== actor.user_id || membership.status !== "pending") continue;
+    const channel = store.channels[membership.slug];
+    if (!channel || channel.is_archived) continue;
+    outgoing.push({
+      channel_id: channel.id,
+      channel_slug: channel.slug,
+      channel_name: channel.name,
+      requested_at: membership.requested_at || membership.joined_at || null,
+    });
+  }
+  outgoing.sort((a, b) => String(b.requested_at || "").localeCompare(String(a.requested_at || "")));
+
+  return { incoming, outgoing };
+}
+
+function joinedCommunityChannelSlugs(store, userId) {
+  const slugs = new Set();
+  for (const channel of Object.values(store.channels)) {
+    if (channel.is_archived) continue;
+    const membership = store.channel_members[`${channel.slug}:${userId}`];
+    if (membership?.status === "active") {
+      slugs.add(channel.slug);
+      continue;
+    }
+    const openPlatform =
+      (channel.kind === "general" || channel.kind === "specialty") &&
+      String(channel.join_policy || "open").toLowerCase() === "open";
+    if (openPlatform) slugs.add(channel.slug);
+  }
+  return [...slugs];
+}
+
+function communityMessagePreview(message) {
+  const body = String(message.body || "").trim();
+  if (body && body !== "(attachment)") return body.slice(0, 120);
+  const attachments = message.attachments || [];
+  if (attachments.length === 1) {
+    const file = attachments[0];
+    return `Shared ${file.filename || file.name || "attachment"}`;
+  }
+  if (attachments.length > 1) return `Shared ${attachments.length} attachments`;
+  return body.slice(0, 120) || "New message";
+}
+
+async function listCommunityNotifications(store, actor, limit = 20) {
+  const requestsData = listMyJoinRequests(store, actor);
+  const notifications = requestsData.incoming.map((item) => ({
+    id: `req:${item.channel_id}:${item.user_id}`,
+    kind: "join_request",
+    title: `${item.requester_name} requested to join ${item.channel_name}`,
+    subtitle: item.requester_institution || "Pending approval",
+    channel_slug: item.channel_slug,
+    channel_name: item.channel_name,
+    created_at: item.requested_at,
+  }));
+
+  const cap = Math.min(Math.max(Number(limit) || 20, 1), 30);
+  const slugs = joinedCommunityChannelSlugs(store, actor.user_id);
+  let recent = [];
+
+  if (communityDbEnabled() && slugs.length) {
+    try {
+      await ensureCommunityDb();
+      recent = await listRecentCommunityMessagesForViewer(actor.user_id, slugs, cap);
+    } catch (err) {
+      console.error("community notifications db failed", err.message);
+    }
+  } else if (slugs.length) {
+    for (const slug of slugs) {
+      for (const msg of store.channel_messages[slug] || []) {
+        if (msg.author?.id === actor.user_id) continue;
+        recent.push({ ...msg, channel_slug: slug });
+      }
+    }
+    recent.sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+    recent = recent.slice(0, cap);
+  }
+
+  for (const msg of recent) {
+    const slug = msg.channel_slug || msg.channel_id;
+    const channel = store.channels[slug];
+    if (!channel) continue;
+    const authorName = msg.author?.full_name || "Student";
+    notifications.push({
+      id: `msg:${msg.id}`,
+      kind: "channel_message",
+      title: `${authorName} posted in ${channel.name}`,
+      subtitle: communityMessagePreview(msg),
+      channel_slug: channel.slug,
+      channel_name: channel.name,
+      created_at: msg.created_at,
+    });
+  }
+
+  return { notifications };
+}
+
+function isCommunityModerator(store, slug, userId) {
+  const membership = store.channel_members[`${slug}:${userId}`];
+  return (
+    membership?.status === "active" &&
+    COMMUNITY_MOD_ROLES.has(String(membership.role || "member").toLowerCase())
+  );
+}
+
+function ensureModerationStore(store) {
+  return ensureModerationStoreFields(store);
+}
+
+function userMayAccessCommunityChannel(store, channel, userId) {
+  if (!channel || channel.is_archived) return false;
+  const membership = store.channel_members[`${channel.slug}:${userId}`];
+  if (membership?.status === "active") return true;
+  return (
+    (channel.kind === "general" || channel.kind === "specialty") &&
+    String(channel.join_policy || "open").toLowerCase() === "open"
+  );
+}
+
+async function findCommunityChannelMessage(store, slug, messageId) {
+  const local = (store.channel_messages[slug] || []).find((row) => row.id === messageId);
+  if (local) return local;
+  if (!communityDbEnabled()) return null;
+  try {
+    await ensureCommunityDb();
+    const rows = await getCommunityMessagesByIds([messageId]);
+    return rows.find((row) => row.id === messageId && row.channel_slug === slug) || null;
+  } catch {
+    return null;
+  }
 }
 
 function communityDirectory(store, user) {
@@ -1706,16 +1898,19 @@ export function mountStudentApiRoutes(app) {
     return res.json(communityDirectory(store, user));
   });
 
-  app.get("/api/student/community/join-requests", (req, res) => {
+  app.get("/api/student/community/join-requests", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    return res.json({ incoming: [], outgoing: [] });
+    const store = ensurePlatformChannels(await storeForRequest());
+    return res.json(listMyJoinRequests(store, user));
   });
 
-  app.get("/api/student/community/notifications", (req, res) => {
+  app.get("/api/student/community/notifications", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    return res.json({ notifications: [] });
+    const store = ensurePlatformChannels(await storeForRequest());
+    const limit = Number(req.query.limit) || 20;
+    return res.json(await listCommunityNotifications(store, user, limit));
   });
 
   app.post("/api/student/community/groups", (req, res) => {
@@ -1782,9 +1977,83 @@ export function mountStudentApiRoutes(app) {
     const store = ensurePlatformChannels(readStore());
     const channel = store.channels[req.params.slug];
     if (!channel || channel.is_archived) return res.status(404).json({ detail: "Channel not found" });
-    ensureMember(store, channel.slug, user.user_id, "member");
+    const policy = String(channel.join_policy || "open").toLowerCase();
+    const key = `${channel.slug}:${user.user_id}`;
+    const existing = store.channel_members[key];
+
+    if (policy === "open") {
+      ensureMember(store, channel.slug, user.user_id, "member");
+      writeStore(store);
+      const role = store.channel_members[key]?.role || "member";
+      return res.json(channelPayload(channel, true, role));
+    }
+    if (policy === "invite") {
+      const code = String(req.body?.invite_code || "").trim();
+      if (!code || code !== String(channel.invite_code || "")) {
+        return res.status(403).json({ detail: "Invalid invite code." });
+      }
+      ensureMember(store, channel.slug, user.user_id, "member");
+      writeStore(store);
+      const role = store.channel_members[key]?.role || "member";
+      return res.json(channelPayload(channel, true, role));
+    }
+    if (policy === "request") {
+      if (existing?.status === "active") {
+        return res.json(channelPayload(channel, true, existing.role || "member"));
+      }
+      if (!existing || existing.status !== "pending") {
+        const now = new Date().toISOString();
+        store.channel_members[key] = {
+          slug: channel.slug,
+          user_id: user.user_id,
+          role: "member",
+          status: "pending",
+          joined_at: now,
+          requested_at: now,
+        };
+        writeStore(store);
+      }
+      return res.json(channelPayload(channel, false, null));
+    }
+    return res.status(403).json({ detail: "This group requires an owner invitation." });
+  });
+
+  app.post("/api/student/community/channels/:slug/join-requests/:userId/approve", (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const store = ensurePlatformChannels(readStore());
+    const channel = store.channels[req.params.slug];
+    if (!channel || channel.is_archived) return res.status(404).json({ detail: "Channel not found" });
+    if (!isCommunityModerator(store, channel.slug, user.user_id)) {
+      return res.status(403).json({ detail: "Forbidden" });
+    }
+    const key = `${channel.slug}:${req.params.userId}`;
+    const membership = store.channel_members[key];
+    if (!membership || membership.status !== "pending") {
+      return res.status(404).json({ detail: "Request not found" });
+    }
+    membership.status = "active";
     writeStore(store);
-    return res.json(channelPayload(channel, true, "member"));
+    return res.json({ user_id: req.params.userId, status: "active" });
+  });
+
+  app.post("/api/student/community/channels/:slug/join-requests/:userId/reject", (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const store = ensurePlatformChannels(readStore());
+    const channel = store.channels[req.params.slug];
+    if (!channel || channel.is_archived) return res.status(404).json({ detail: "Channel not found" });
+    if (!isCommunityModerator(store, channel.slug, user.user_id)) {
+      return res.status(403).json({ detail: "Forbidden" });
+    }
+    const key = `${channel.slug}:${req.params.userId}`;
+    const membership = store.channel_members[key];
+    if (!membership || membership.status !== "pending") {
+      return res.status(404).json({ detail: "Request not found" });
+    }
+    delete store.channel_members[key];
+    writeStore(store);
+    return res.json({ user_id: req.params.userId, status: "rejected" });
   });
 
   app.get("/api/student/community/channels/:slug/messages", async (req, res) => {
@@ -1805,9 +2074,14 @@ export function mountStudentApiRoutes(app) {
         return res.status(503).json({ detail: "Community chat database is unavailable." });
       }
     }
+    const visible = filterMessagesForModerationPreferences(
+      withSavedFlags(store, user.user_id, messages),
+      user.user_id,
+      ensureModerationStore(store),
+    );
     return res.json({
       channel: channelPayload(channel, true, store.channel_members[`${channel.slug}:${user.user_id}`]?.role || "member"),
-      messages: withSavedFlags(store, user.user_id, messages),
+      messages: visible,
     });
   });
 
@@ -1894,16 +2168,160 @@ export function mountStudentApiRoutes(app) {
     return res.json({ ok: true });
   });
 
-  app.get("/api/student/community/moderation/me", (req, res) => {
+  app.post("/api/student/community/moderation/reports", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
-    return res.json({ reports: [], violations: [], restrictions: [], active_points: 0 });
+    const reason = String(req.body?.reason || "").trim();
+    const channelSlug = String(req.body?.channel_slug || "").trim().toLowerCase();
+    const messageId = String(req.body?.message_id || "").trim();
+    const description = String(req.body?.description || "").trim().slice(0, 2000) || null;
+    if (!COMMUNITY_REPORT_REASONS.has(reason)) {
+      return res.status(400).json({ detail: "Invalid report reason." });
+    }
+    if (!channelSlug || !messageId) {
+      return res.status(400).json({ detail: "Channel and message are required." });
+    }
+    const store = ensureModerationStore(ensurePlatformChannels(await storeForRequest()));
+    const channel = store.channels[channelSlug];
+    if (!channel || channel.is_archived) {
+      return res.status(404).json({ detail: "Channel not found." });
+    }
+    if (!userMayAccessCommunityChannel(store, channel, user.user_id)) {
+      return res.status(403).json({ detail: "Community access denied." });
+    }
+    const message = await findCommunityChannelMessage(store, channelSlug, messageId);
+    if (!message) return res.status(404).json({ detail: "Message not found." });
+    const outcome = submitCommunityReport(store, {
+      reporterId: user.user_id,
+      channel,
+      message,
+      messageId,
+      reason,
+      description,
+    });
+    if (!outcome.ok) return res.status(outcome.status).json({ detail: outcome.detail });
+    writeStore(store);
+    notifyModerationChanged();
+    return res.json({ report_id: outcome.report_id, status: outcome.status });
+  });
+
+  app.put("/api/student/community/moderation/preferences", async (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const kind = String(req.body?.kind || "").trim();
+    const targetId = String(req.body?.target_id || "").trim();
+    const enabled = req.body?.enabled !== false;
+    if (!["block_user", "mute_user", "hide_message"].includes(kind)) {
+      return res.status(400).json({ detail: "Invalid preference." });
+    }
+    if (!targetId) return res.status(400).json({ detail: "Target required." });
+    const store = ensureModerationStore(ensurePlatformChannels(await storeForRequest()));
+    const prefKey = moderationPreferenceKey(user.user_id, kind, targetId);
+    if (kind === "block_user") {
+      const other = Object.values(store.users || {}).find((row) => row.user_id === targetId);
+      if (enabled) {
+        const list = store.blocks[user.user_id] || [];
+        if (!list.some((entry) => entry.user_id === targetId)) {
+          list.push({
+            user_id: targetId,
+            full_name: other?.full_name || "Student",
+            institution: other?.institution || "",
+            course_year: other?.course_year || "",
+            scope: "global",
+            blocked_at: new Date().toISOString(),
+          });
+          store.blocks[user.user_id] = list;
+        }
+      } else {
+        store.blocks[user.user_id] = (store.blocks[user.user_id] || []).filter(
+          (entry) => entry.user_id !== targetId,
+        );
+      }
+      writeStore(store);
+      notifyModerationChanged();
+      return res.json({ ok: true });
+    }
+    const existingIndex = store.moderation_preferences.findIndex(
+      (row) => moderationPreferenceKey(row.owner_id, row.kind, row.target_id) === prefKey,
+    );
+    if (enabled && existingIndex < 0) {
+      store.moderation_preferences.push({
+        owner_id: user.user_id,
+        kind,
+        target_id: targetId,
+        created_at: new Date().toISOString(),
+      });
+    } else if (!enabled && existingIndex >= 0) {
+      store.moderation_preferences.splice(existingIndex, 1);
+    }
+    writeStore(store);
+    notifyModerationChanged();
+    return res.json({ ok: true });
+  });
+
+  app.get("/api/student/community/moderation/me", async (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const store = ensureModerationStore(ensurePlatformChannels(await storeForRequest()));
+    return res.json(listModerationHistoryForUser(store, user.user_id));
   });
 
   app.get("/api/student/community/moderation/preferences", (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
     return res.json({ tier_floor: "mild" });
+  });
+
+  app.post("/api/student/community/moderation/appeals", async (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const caseId = String(req.body?.case_id || "").trim();
+    const reason = String(req.body?.reason || "").trim();
+    if (reason.length < 8) {
+      return res.status(400).json({ detail: "Appeal reason must be at least 8 characters." });
+    }
+    const store = ensureModerationStore(ensurePlatformChannels(await storeForRequest()));
+    const moderationCase = Object.values(store.moderation_cases).find((row) => row.id === caseId);
+    if (!moderationCase || moderationCase.subject_id !== user.user_id) {
+      return res.status(404).json({ detail: "Case not found." });
+    }
+    if (!["action_taken", "resolved", "dismissed"].includes(moderationCase.status)) {
+      return res.status(400).json({ detail: "This case cannot be appealed yet." });
+    }
+    if (store.moderation_appeals.some((row) => row.case_id === caseId)) {
+      return res.status(409).json({ detail: "An appeal already exists for this case." });
+    }
+    const appealId = crypto.randomUUID();
+    store.moderation_appeals.push({
+      id: appealId,
+      case_id: caseId,
+      appellant_id: user.user_id,
+      reason,
+      created_at: new Date().toISOString(),
+    });
+    moderationCase.status = "appealed";
+    writeStore(store);
+    notifyModerationChanged();
+    return res.json({ appeal_id: appealId, status: "appealed" });
+  });
+
+  app.post("/api/student/community/moderation/cases/:caseId/review", async (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const store = ensureModerationStore(ensurePlatformChannels(await storeForRequest()));
+    const moderationCase = Object.values(store.moderation_cases).find(
+      (row) => row.id === req.params.caseId,
+    );
+    if (!moderationCase || moderationCase.subject_id !== user.user_id) {
+      return res.status(404).json({ detail: "Case not found." });
+    }
+    if (["approved", "resolved", "false_positive"].includes(moderationCase.status)) {
+      return res.json({ status: moderationCase.status });
+    }
+    moderationCase.status = "under_review";
+    writeStore(store);
+    notifyModerationChanged();
+    return res.json({ status: moderationCase.status });
   });
 
   // ---- direct messages ----

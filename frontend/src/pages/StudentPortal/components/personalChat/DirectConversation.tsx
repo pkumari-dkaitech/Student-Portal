@@ -1,12 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowLeft, Check, CheckCheck, Copy, Ellipsis, Forward, Moon, Pin, PinOff, Reply, Share2, Sun, Trash2, UserRound, Video,
+  ArrowLeft, Check, CheckCheck, Copy, Ellipsis, Forward, Moon, Pin, PinOff, Reply, Share2, Sun, Trash2, UserRound,
 } from "lucide-react";
-import { deleteDirectMessage, deleteDirectThread, setDirectPin, startDirectVideoCall } from "../../../../api/student";
+import { deleteDirectMessage, deleteDirectThread, setDirectPin } from "../../../../api/student";
 import type { StudentDirectConversation as Conversation, StudentDirectMessage, StudentDirectThread } from "../../types";
 import { STUDENT_PATHS } from "../../routes";
 import { relativeTime } from "../../ui/format";
-import PersonalCallStage, { type PersonalCallPhase } from "../PersonalCallStage";
 import { ChatDialog, ChatMenu } from "./ChatControls";
 import { ChatAvatar, DirectAttachmentView, ImageLightbox } from "./ChatMedia";
 import DirectComposer from "./DirectComposer";
@@ -67,10 +66,6 @@ export default function DirectConversation({
   const [highlighted, setHighlighted] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [callPhase, setCallPhase] = useState<PersonalCallPhase>("idle");
-  const [callSession, setCallSession] = useState<{ token: string; livekitUrl: string } | null>(null);
-  const [callError, setCallError] = useState<string | null>(null);
-  const callEpoch = useRef(0);
   const busyAction = useRef(false);
   const scroller = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -99,10 +94,7 @@ export default function DirectConversation({
     const box = scroller.current;
     if (loaded && box && pinnedToBottom.current) box.scrollTop = box.scrollHeight;
   }, [loaded, lastMessageId]);
-  useEffect(() => () => {
-    callEpoch.current += 1;
-    window.clearTimeout(highlightTimer.current);
-  }, []);
+  useEffect(() => () => window.clearTimeout(highlightTimer.current), []);
 
   const clear = () => {
     const next = new Set([...cleared, ...messages.map((row) => row.id)].slice(-500));
@@ -205,31 +197,6 @@ export default function DirectConversation({
       }
     }
   };
-  const callBusy = callPhase === "connecting" || callPhase === "connected" || callPhase === "reconnecting";
-  const startVideo = async () => {
-    if (callBusy) return;
-    const epoch = ++callEpoch.current;
-    setCallPhase("connecting");
-    setCallError(null);
-    try {
-      const session = await startDirectVideoCall(threadId);
-      if (epoch !== callEpoch.current || !isCurrent()) return;
-      setCallSession(session);
-      refresh();
-    } catch (reason) {
-      if (epoch !== callEpoch.current || !isCurrent()) return;
-      setCallPhase("ended");
-      setCallError(errorText(reason, "The video call could not be started."));
-    }
-  };
-  const hangup = useCallback(() => {
-    callEpoch.current += 1;
-    setCallSession(null);
-    setCallPhase("ended");
-  }, []);
-  const reportCallError = useCallback((message: string | null) => {
-    setCallError((current) => !message ? null : !current || current.includes(message) ? current ?? message : `${current} ${message}`);
-  }, []);
   const seenLabel = seen && Number.isFinite(Date.parse(seen))
     ? `Last seen ${relativeTime(seen).replace(/^Just now$/, "just now")}` : "Offline";
 
@@ -248,13 +215,6 @@ export default function DirectConversation({
               {typing ? <><span className="sr-only">{thread.classmate.full_name} is typing…</span><span aria-hidden="true">Typing…</span></>
                 : online ? "Online" : seenLabel}
             </span>
-          </span>
-        </button>
-        <button type="button" onClick={() => void startVideo()} disabled={callBusy || thread.classmate.can_message === false} aria-label="Start video call"
-          title="Start video call" className={`${iconButton} text-[var(--sp-action)]`}>
-          <Video size={18} />
-          <span className="ml-1 hidden text-xs font-semibold lg:inline">
-            {callPhase === "connecting" ? "Connecting…" : callPhase === "reconnecting" ? "Reconnecting…" : callPhase === "connected" ? "In call" : "Video"}
           </span>
         </button>
         <button type="button" className={iconButton} onClick={toggleTheme}
@@ -310,9 +270,6 @@ export default function DirectConversation({
           </div>
         </ChatDialog>
       )}
-      {callSession && callBusy && <PersonalCallStage token={callSession.token} serverUrl={callSession.livekitUrl}
-        onPhase={setCallPhase} onError={reportCallError} onHangup={hangup} />}
-      {(callError || callPhase === "ended") && <p role="status" className="border-b border-[var(--sp-line)] px-3 py-1 text-sm text-[var(--sp-ink-soft)]">{callError ?? "Call ended."}</p>}
       {visiblePins.length > 0 && (
         <section aria-label="Pinned messages" className="flex max-h-24 shrink-0 flex-col overflow-auto border-b border-[var(--sp-line)] bg-[var(--sp-bg)]">
           {visiblePins.map((pin) => <button key={pin.message_id} type="button" onClick={() => jump(pin.message_id)}
