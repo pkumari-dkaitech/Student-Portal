@@ -35,7 +35,8 @@ const Community: React.FC = () => {
   const [roomsOpen, setRoomsOpen] = useState(false);
   const roomsTrigger = useRef<HTMLButtonElement>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const { items: notifications, refresh: loadAlerts, remove: removeNotification } = useCommunityNotificationAlerts();
+  const { items: notifications, refresh: loadAlerts, markSeen, markAllSeen, remove: removeNotification } =
+    useCommunityNotificationAlerts();
   const {
     history: moderationHistory,
     loading: moderationLoading,
@@ -67,6 +68,13 @@ const Community: React.FC = () => {
     }, { replace: true });
   }, [searchParams, loadAlerts, setSearchParams]);
 
+  const previousTab = useRef<CommunityTab>(tab);
+  useEffect(() => {
+    const openedNotifications = tab === "notifications" && previousTab.current !== "notifications";
+    previousTab.current = tab;
+    if (openedNotifications) markAllSeen();
+  }, [tab, markAllSeen]);
+
   const tabClass = (active: boolean) =>
     [
       "inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-sm font-semibold transition-colors",
@@ -88,92 +96,120 @@ const Community: React.FC = () => {
   return (
     <div className="flex h-[calc(100dvh-6.25rem)] min-h-[24rem] flex-col overflow-hidden rounded-2xl border border-[var(--sp-line)] bg-[var(--sp-surface)] shadow-sm">
       <div className="flex flex-wrap items-center gap-2 border-b border-[var(--sp-line)] bg-[var(--sp-surface)] px-4 py-2.5">
-        <button
-          type="button"
-          className={tabClass(tab === "communities")}
-          onClick={() => setTab("communities")}
-        >
-          <Users size={15} />
-          <span>Communities</span>
-        </button>
-        <button
-          type="button"
-          className={tabClass(tab === "reports")}
-          onClick={() => {
-            setTab("reports");
-            setRoomsOpen(false);
-            refreshModeration();
-          }}
-        >
-          <Flag size={15} />
-          <span>My Reports</span>
-        </button>
-        <button
-          type="button"
-          className={tabClass(tab === "violations")}
-          onClick={() => {
-            setTab("violations");
-            setRoomsOpen(false);
-            refreshModeration();
-          }}
-        >
-          <Shield size={15} />
-          <span>My Violations</span>
-          {(moderationHistory?.active_points ?? 0) > 0 && (
-            <span className="rounded-full bg-red-600 px-1.5 py-0.5 text-[11px] font-bold leading-none text-white">
-              {moderationHistory?.active_points}
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          className={tabClass(tab === "guidelines")}
-          onClick={() => {
-            setTab("guidelines");
-            setRoomsOpen(false);
-          }}
-        >
-          <BookOpen size={15} />
-          <span>Guidelines</span>
-        </button>
-        <div className="ml-auto flex w-full items-center gap-2 sm:w-auto">
-          <div className="relative flex-1 sm:w-64">
-            <Search
-              size={15}
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--sp-ink-soft)]"
-            />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                if (tab === "communities") setRoomsOpen(Boolean(e.target.value));
+        {tab === "notifications" ? (
+          <>
+            <button
+              type="button"
+              className="inline-flex items-center gap-2 rounded-full border border-[var(--sp-line)] bg-[var(--sp-bg)] px-3.5 py-1.5 text-sm font-semibold text-[var(--sp-ink)] hover:bg-[var(--sp-surface)]"
+              onClick={() => {
+                setTab("communities");
+                setSearchQuery("");
               }}
-              placeholder="Search rooms and specialties…"
-              aria-label="Search communities"
-              className="w-full rounded-full border border-[var(--sp-line)] bg-[var(--sp-bg)] py-1.5 pl-8 pr-8 text-sm text-[var(--sp-ink)] outline-none focus:border-[var(--sp-action)]"
-            />
-            {searchQuery && (
+            >
+              <Users size={15} />
+              <span>Back to communities</span>
+            </button>
+            <p className="text-sm font-semibold text-[var(--sp-ink-soft)]">Notifications</p>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+              title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+              className="ml-auto inline-flex shrink-0 items-center justify-center rounded-full border border-[var(--sp-line)] bg-[var(--sp-bg)] p-2 text-[var(--sp-ink)] transition-colors hover:bg-[var(--sp-action-soft)]"
+            >
+              {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              className={tabClass(tab === "communities")}
+              onClick={() => setTab("communities")}
+            >
+              <Users size={15} />
+              <span>Communities</span>
+            </button>
+            <button
+              type="button"
+              className={tabClass(tab === "reports")}
+              onClick={() => {
+                setTab("reports");
+                setRoomsOpen(false);
+                refreshModeration();
+              }}
+            >
+              <Flag size={15} />
+              <span>My Reports</span>
+            </button>
+            <button
+              type="button"
+              className={tabClass(tab === "violations")}
+              onClick={() => {
+                setTab("violations");
+                setRoomsOpen(false);
+                refreshModeration();
+              }}
+            >
+              <Shield size={15} />
+              <span>My Violations</span>
+              {(moderationHistory?.active_points ?? 0) > 0 && (
+                <span className="rounded-full bg-red-600 px-1.5 py-0.5 text-[11px] font-bold leading-none text-white">
+                  {moderationHistory?.active_points}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              className={tabClass(tab === "guidelines")}
+              onClick={() => {
+                setTab("guidelines");
+                setRoomsOpen(false);
+              }}
+            >
+              <BookOpen size={15} />
+              <span>Guidelines</span>
+            </button>
+            <div className="ml-auto flex w-full items-center gap-2 sm:w-auto">
+              <div className="relative flex-1 sm:w-64">
+                <Search
+                  size={15}
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--sp-ink-soft)]"
+                />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    if (tab === "communities") setRoomsOpen(Boolean(e.target.value));
+                  }}
+                  placeholder="Search rooms and specialties…"
+                  aria-label="Search communities"
+                  className="w-full rounded-full border border-[var(--sp-line)] bg-[var(--sp-bg)] py-1.5 pl-8 pr-8 text-sm text-[var(--sp-ink)] outline-none focus:border-[var(--sp-action)]"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    aria-label="Clear search"
+                    onClick={() => setSearchQuery("")}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-[var(--sp-ink-soft)] hover:bg-[var(--sp-surface)]"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
               <button
                 type="button"
-                aria-label="Clear search"
-                onClick={() => setSearchQuery("")}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-[var(--sp-ink-soft)] hover:bg-[var(--sp-surface)]"
+                onClick={toggleTheme}
+                aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+                title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+                className="inline-flex shrink-0 items-center justify-center rounded-full border border-[var(--sp-line)] bg-[var(--sp-bg)] p-2 text-[var(--sp-ink)] transition-colors hover:bg-[var(--sp-action-soft)]"
               >
-                <X size={13} />
+                {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
               </button>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={toggleTheme}
-            aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-            title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-            className="inline-flex shrink-0 items-center justify-center rounded-full border border-[var(--sp-line)] bg-[var(--sp-bg)] p-2 text-[var(--sp-ink)] transition-colors hover:bg-[var(--sp-action-soft)]"
-          >
-            {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
-          </button>
-        </div>
+            </div>
+          </>
+        )}
       </div>
 
       {tab === "communities" ? (
@@ -248,6 +284,7 @@ const Community: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
+                      markSeen(note.id);
                       setTab("communities");
                       navigate(`${STUDENT_PATHS.community}/${note.channel_slug}`);
                     }}

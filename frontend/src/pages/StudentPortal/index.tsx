@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Menu, Moon, Sun, X } from "lucide-react";
 import { CommunityNotificationBell } from "./components/community/CommunityNotificationBell";
-import { useCommunityNotificationAlerts } from "./components/community/useCommunityNotificationAlerts";
+import { CommunityNotificationProvider, useCommunityNotificationAlerts } from "./components/community/CommunityNotificationProvider";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useTheme } from "../../contexts/ThemeContext";
 import AnatomyExplorer from "./components/AnatomyExplorer";
@@ -199,7 +199,9 @@ const StudentPortalPage: React.FC = () => {
 
   return (
     <StudentSessionProvider>
-      <StudentPortalFrame />
+      <CommunityNotificationProvider>
+        <StudentPortalFrame />
+      </CommunityNotificationProvider>
     </StudentSessionProvider>
   );
 };
