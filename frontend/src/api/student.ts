@@ -589,7 +589,8 @@ export async function fetchAnalyserFile(documentId: string): Promise<Blob> {
     `/api/student/analyser/documents/${encodeURIComponent(documentId)}/file`,
     { responseType: "blob", timeout: 120000 },
   );
-  return response.data;
+  const { expectFileBlob } = await import("./binaryResponse");
+  return expectFileBlob(response);
 }
 
 export async function askAnalyserDocument(
@@ -1043,14 +1044,13 @@ export async function deleteLectureNote(noteId: string): Promise<void> {
 }
 
 export async function speakStudentAva(text: string, language: "en" | "hi" | "hinglish" | "el" | "es" | "auto"): Promise<Blob> {
-  const response = await apiClient.post("/api/student/assistant/speak", { text, language }, { responseType: "blob", timeout: 60000 });
-  const blob = response.data as Blob;
-  const contentType = String(response.headers?.["content-type"] || blob?.type || "").toLowerCase();
-  // AVA intentionally has no browser/OpenAI fallback: one ElevenLabs voice keeps tone consistent.
-  if (!blob || blob.size < 64 || contentType.includes("application/json") || contentType.includes("text/")) {
-    throw new Error("Cloud TTS unavailable");
-  }
-  return blob;
+  const response = await apiClient.post<Blob>(
+    "/api/student/assistant/speak",
+    { text, language },
+    { responseType: "blob", timeout: 60000 },
+  );
+  const { expectAudioBlob } = await import("./binaryResponse");
+  return expectAudioBlob(response);
 }
 
 export async function uploadEvidencePdf(sessionId: string, openalexId: string, file: File): Promise<EvidenceSession> {

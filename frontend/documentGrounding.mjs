@@ -2,6 +2,8 @@
  * Grounded document Q&A: retrieve relevant chunks, model outputs claims with quotes,
  * drop any claim whose quote is not a literal substring of the retrieved chunk.
  */
+import { looksLikeBinaryLeakInText } from "./avaContentGuard.mjs";
+import { pageLabelForChunk } from "./lecturePages.mjs";
 import { normalizeExtractedDocumentText, normalizeForQuoteMatch } from "./documentTextNormalize.mjs";
 
 const CHUNK_CHARS = 900;
@@ -119,7 +121,10 @@ export function chunkDocumentText(raw) {
   }
   flush();
   if (!chunks.length && text) chunks.push(text.slice(0, CHUNK_CHARS));
-  return chunks.map((body, index) => ({ index, text: body }));
+  return chunks.map((body, index) => {
+    const page = pageLabelForChunk(body);
+    return { index, text: body, ...(page != null ? { page } : {}) };
+  });
 }
 
 export function scoreChunk(question, chunkText) {
@@ -210,6 +215,7 @@ export function verifyClaims(claims, hits) {
       quote,
       source_index: sourceIndex,
       chunk_index: hit.index,
+      page: hit.page ?? pageLabelForChunk(hit.text),
       score: hit.score,
       ...(term ? { term } : {}),
       ...(plain ? { plain } : {}),
@@ -241,6 +247,7 @@ export function localClaimsFromHits(question, hits) {
         quote,
         source_index: hits.indexOf(hit) + 1,
         chunk_index: hit.index,
+        page: hit.page ?? pageLabelForChunk(hit.text),
         score: hit.score,
       });
     }
@@ -382,7 +389,8 @@ export function formatStudentAnswer(verified, hits, { simple = false, overview =
     }
     lines.push("", "## Supporting excerpts from your document", "");
     claims.forEach((claim, index) => {
-      const loc = Number.isFinite(claim.chunk_index) ? ` (passage ${claim.chunk_index + 1})` : "";
+      const pageLoc = claim.page != null && claim.page !== "" ? `, p. ${claim.page}` : "";
+      const loc = Number.isFinite(claim.chunk_index) ? ` (passage ${claim.chunk_index + 1}${pageLoc})` : pageLoc ? ` (${pageLoc.trim()})` : "";
       lines.push(`> [${index + 1}]${loc} “${normalizeForQuoteMatch(claim.quote)}”`, "");
     });
     lines.push(
@@ -418,7 +426,8 @@ export function formatStudentAnswer(verified, hits, { simple = false, overview =
   }
   lines.push("", "## Supporting excerpts from your document", "");
   claims.forEach((claim, index) => {
-    const loc = Number.isFinite(claim.chunk_index) ? ` (passage ${claim.chunk_index + 1})` : "";
+    const pageLoc = claim.page != null && claim.page !== "" ? `, p. ${claim.page}` : "";
+    const loc = Number.isFinite(claim.chunk_index) ? ` (passage ${claim.chunk_index + 1}${pageLoc})` : pageLoc ? ` (${pageLoc.trim()})` : "";
     lines.push(`> [${index + 1}]${loc} “${normalizeForQuoteMatch(claim.quote)}”`, "");
   });
   lines.push(
@@ -436,12 +445,21 @@ export async function answerFromSharedDocument({
   const parsed = parseStudentQuestion(question);
   const q = parsed.question;
   if (!q) return ABSTAIN;
+  if (looksLikeBinaryLeakInText(extractedText)) {
+    return (
+      "This upload is audio or binary data, not readable lecture text. " +
+      "Upload a PDF, DOCX, or text file — or upload audio/video so AVA can transcribe it first — then ask again."
+    );
+  }
 
   const { hits, abstain } = retrieveChunks(q, extractedText, { overview: parsed.overview });
   if (abstain || !hits.length) return ABSTAIN;
 
   const sourcesBlock = hits
-    .map((hit, ordinal) => `[${ordinal + 1}] (chunk ${hit.index + 1}, score ${hit.score.toFixed(2)})\n${hit.text}`)
+    .map((hit, ordinal) => {
+      const pageHint = hit.page != null && hit.page !== "" ? `, page ${hit.page}` : "";
+      return `[${ordinal + 1}] (chunk ${hit.index + 1}${pageHint}, score ${hit.score.toFixed(2)})\n${hit.text}`;
+    })
     .join("\n\n");
 
   const claimSystem = parsed.simple ? CLAIM_SYSTEM_SIMPLE : CLAIM_SYSTEM;

@@ -73,8 +73,15 @@ import {
   resolveStudyMaterial,
   shouldBindToUploadedDocuments,
 } from "./studyMaterial.mjs";
+import { assertAudioResponseBuffer, looksLikeBinaryLeakInText, sanitizeTextForLlm } from "./avaContentGuard.mjs";
+import {
+  createOpenaiChatClient,
+  processLectureUpload,
+  validateLectureUpload,
+} from "./lecturePipeline.mjs";
 import {
   deleteAnalyserStored,
+  extractedTextFromUpload,
   excerptFromUpload,
   groundedAnswer,
   readAnalyserStored,
@@ -779,12 +786,17 @@ function lectureContextFor(user, activeFiles = [], studyMaterial = null) {
   const store = ensurePlatformChannels(readStore());
   const material = studyMaterial || resolveStudyMaterial(store, user.user_id, refs);
   if (!material?.extractedText) return "";
-  const excerpt = String(material.extractedText).trim().slice(0, 6000);
+  const excerpt = String(material.extractedText).trim().slice(0, 12_000);
+  const summaryBlock = material.summary ? `Brief summary (from their lecture):\n${material.summary}\n\n` : "";
+  const notesBlock = material.study_notes_markdown
+    ? `Structured notes (ground truth for this upload):\n${String(material.study_notes_markdown).slice(0, 4000)}\n\n`
+    : "";
   return (
     "The student attached study files for THIS turn. Answer only from the excerpts below. " +
-    "If the answer is not in these excerpts, say you cannot see it in the upload and ask them to re-attach the file — " +
-    "do not answer from unrelated earlier chat topics or general medical knowledge.\n\n" +
-    `File: ${material.title} (~${material.chunkCount || "?"} chunks)\n${excerpt}`
+    "Cite PDF page numbers when [Page N] markers appear in the text. " +
+    "If the answer is not in these excerpts, say you cannot see it in the upload — " +
+    "do not answer from unrelated chat topics or general medical knowledge unless they clearly switched topics.\n\n" +
+    `${summaryBlock}${notesBlock}File: ${material.title} (~${material.chunkCount || "?"} chunks)\n${excerpt}`
   );
 }
 
@@ -2902,14 +2914,15 @@ export function mountStudentApiRoutes(app) {
         return res.status(400).json({ detail: "Choose a file to upload." });
       }
       const validated = validateAnalyserUpload(data, filename, contentType);
-      const { text, pageCount } = await excerptFromUpload(validated.kind, data);
+      const { text, pageCount, source } = await extractedTextFromUpload(validated, data);
+      const storeKind = source === "transcript" ? "note" : validated.kind;
       const stored = storeAnalyserFile(data, user.user_id, validated.safeName);
       const store = ensurePlatformChannels(readStore());
       const doc = {
         id: crypto.randomUUID(),
         user_id: user.user_id,
         filename: validated.safeName,
-        kind: validated.kind,
+        kind: storeKind === "docx" ? "note" : storeKind,
         content_type: validated.mediaType,
         byte_size: data.length,
         page_count: pageCount,
@@ -3070,10 +3083,11 @@ export function mountStudentApiRoutes(app) {
       if (doc.kind === "image") {
         imageBytes = readAnalyserStored(doc);
       }
+      const groundedText = sanitizeTextForLlm(doc.extracted_text, { label: "Stored document" });
       const answer = await groundedAnswer({
         kind: doc.kind,
         question,
-        extractedText: doc.extracted_text,
+        extractedText: groundedText,
         imageBytes,
         mediaType: doc.content_type,
       });
@@ -3087,9 +3101,12 @@ export function mountStudentApiRoutes(app) {
       const assistantMessage = {
         id: crypto.randomUUID(),
         role: "assistant",
-        body: answer,
+        body: typeof answer === "string" ? answer : String(answer?.text || answer || ""),
         created_at: new Date().toISOString(),
       };
+      if (looksLikeBinaryLeakInText(assistantMessage.body)) {
+        return res.status(502).json({ detail: "Document assistant returned invalid binary data. Re-upload the source file." });
+      }
       store.analyser_messages[doc.id] = [...(store.analyser_messages[doc.id] || []), userMessage, assistantMessage];
       writeStore(store);
       try {
@@ -3381,7 +3398,7 @@ export function mountStudentApiRoutes(app) {
         if (!doc || doc.user_id !== user.user_id) {
           return res.status(404).json({ detail: "Document not found." });
         }
-        material = String(doc.extracted_text || "").trim();
+        material = sanitizeTextForLlm(String(doc.extracted_text || "").trim(), { label: "Study document" });
         if (!material) {
           return res.status(400).json({ detail: "This document has no text to study." });
         }
@@ -4264,11 +4281,28 @@ export function mountStudentApiRoutes(app) {
     }
   });
 
+  function lectureNoteForClient(note) {
+    const raw = String(note?.processed_text || note?.excerpt || "");
+    if (!looksLikeBinaryLeakInText(raw)) return note;
+    return {
+      ...note,
+      excerpt: "",
+      processed_text: undefined,
+      summary: undefined,
+      study_notes_markdown: undefined,
+      assistant_text:
+        "This upload is not a readable lecture PDF or text file (for example, an MP3 was attached by mistake). " +
+        "Delete this entry and upload a PDF or .txt / .md notes file, or use the microphone for audio.",
+    };
+  }
+
   app.get("/api/student/assistant/notes", (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
     const store = ensurePlatformChannels(readStore());
-    const notes = Object.values(store.lecture_notes).filter((n) => n.user_id === user.user_id);
+    const notes = Object.values(store.lecture_notes)
+      .filter((n) => n.user_id === user.user_id)
+      .map(lectureNoteForClient);
     return res.json({ notes });
   });
 
@@ -4285,15 +4319,17 @@ export function mountStudentApiRoutes(app) {
         return res.status(400).json({ detail: "Choose a lecture file to upload." });
       }
       const filename = String(upload.file.filename || "lecture.pdf").slice(0, 200);
-      const lower = filename.toLowerCase();
-      const kind = lower.endsWith(".pdf") ? "pdf" : "note";
-      const { text, pageCount } = await excerptFromUpload(kind, upload.file.data);
-      const excerpt = String(text || "").trim();
-      if (!excerpt) {
-        return res.status(400).json({ detail: "Could not read text from that file. Try a text PDF." });
-      }
+      const kind = validateLectureUpload(filename, upload.file.data, upload.file.contentType);
       const title = filename.replace(/\.[^.]+$/, "") || "Lecture notes";
-      const preview = excerpt.slice(0, 500).replace(/\s+/g, " ").trim();
+      const chat = createOpenaiChatClient(openaiChatConfig());
+      const processed = await processLectureUpload({
+        kind,
+        data: upload.file.data,
+        filename,
+        title,
+        openaiChat: chat,
+        contentType: upload.file.contentType,
+      });
       const note = {
         id: crypto.randomUUID(),
         user_id: user.user_id,
@@ -4301,21 +4337,15 @@ export function mountStudentApiRoutes(app) {
         source_kind: "upload",
         filename,
         created_at: new Date().toISOString(),
-        page_count: pageCount,
-        excerpt: excerpt.slice(0, 20000),
-        assistant_text: `Loaded ${filename}${pageCount ? ` (${pageCount} pages)` : ""}. Ask by voice or text and I will use this lecture.\n\nPreview: ${preview}`,
-        notes: {
-          title,
-          topics: [
-            {
-              name: title,
-              definition: preview.slice(0, 240) || "Lecture excerpt",
-              explanation: excerpt.slice(0, 1200),
-              examples: [],
-              questions: [],
-            },
-          ],
-        },
+        page_count: processed.page_count,
+        processed_text: processed.processed_text,
+        excerpt: processed.excerpt,
+        summary: processed.summary,
+        study_notes_markdown: processed.study_notes_markdown,
+        lecture_chunks: processed.lecture_chunks,
+        processing: processed.processing,
+        assistant_text: processed.assistant_text,
+        notes: processed.notes,
       };
       const store = ensurePlatformChannels(readStore());
       const libraryDocument = saveLibraryUpload(store, user, upload.file, "AI Voice Assistant", "Lecture upload");
@@ -4328,7 +4358,7 @@ export function mountStudentApiRoutes(app) {
         console.error("lecture note save failed", err.message);
         return res.status(503).json({ detail: "Lecture notes could not be saved." });
       }
-      return res.status(201).json(note);
+      return res.status(201).json(lectureNoteForClient(note));
     } catch (err) {
       console.error("lecture note upload failed", err.message);
       return res.status(err.statusCode || 500).json({ detail: err.message || "Lecture upload failed." });
@@ -4361,11 +4391,12 @@ export function mountStudentApiRoutes(app) {
           providers: { elevenlabs: elevenLabsConfigured() },
         });
       }
+      const audio = assertAudioResponseBuffer(spoken.audio, "audio/mpeg");
       res.setHeader("Content-Type", "audio/mpeg");
       res.setHeader("Cache-Control", "no-store");
       res.setHeader("X-Ava-Voice", spoken.voice);
       res.setHeader("X-Ava-TTS-Provider", spoken.provider);
-      return res.send(spoken.audio);
+      return res.send(audio);
     } catch (err) {
       console.error("assistant speak failed", err.message);
       return res.status(502).json({ detail: "Voice playback is unavailable right now." });

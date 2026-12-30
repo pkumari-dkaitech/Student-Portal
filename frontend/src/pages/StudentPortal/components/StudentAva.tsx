@@ -48,11 +48,13 @@ import {
   type AvaPending,
   type AvaTurn,
 } from "./studentAvaSessions";
+import { validateLectureFile } from "../../../utils/lectureUpload";
+import { looksLikeBinaryLeak, sanitizeChatDisplayText } from "../../../utils/displayTextGuard";
 
 type Language = "en" | "hi" | "hinglish" | "el" | "es" | "auto";
 
 const LECTURE_ACCEPT =
-  ".mp4,.mov,.webm,.mp3,.wav,.m4a,.ogg,.pdf,.docx,.txt,.md,video/*,audio/*,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain";
+  ".pdf,.docx,.txt,.md,.mp3,.m4a,.wav,.ogg,.webm,.mp4,.mov,application/pdf,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document,audio/*,video/*";
 
 const field =
   "w-full min-w-0 rounded-xl border border-[var(--sp-line)] bg-[var(--sp-surface)] px-3 py-2.5 text-base text-[var(--sp-ink)] outline-none";
@@ -185,7 +187,8 @@ const StudentAva: React.FC = () => {
 
   const push = (role: AvaTurn["role"], content: string) => {
     const id = `${Date.now()}-${role}-${Math.random().toString(16).slice(2)}`;
-    setTurns((current) => [...current, { id, role, content }]);
+    const safe = role === "assistant" ? sanitizeChatDisplayText(content) : content;
+    setTurns((current) => [...current, { id, role, content: safe }]);
     return id;
   };
 
@@ -424,6 +427,16 @@ const StudentAva: React.FC = () => {
     }
   };
 
+  const attachLectureFile = async (file: File) => {
+    const reason = await validateLectureFile(file);
+    if (reason) {
+      setError(reason);
+      return;
+    }
+    setError(null);
+    setPendingFile(file);
+  };
+
   const send = async (message: string, token?: string) => {
     const text = message.trim();
     const file = pendingFile;
@@ -435,11 +448,23 @@ const StudentAva: React.FC = () => {
     setPendingFile(null);
     try {
       if (file && !token) {
+        const reject = await validateLectureFile(file);
+        if (reject) {
+          setError(reject);
+          return;
+        }
         setUploading(true);
         push("user", text ? `Uploaded ${file.name}\n${text}` : `Uploaded ${file.name}`);
         const note = await uploadLectureNotes(file);
-        uploadedNames.current = [...uploadedNames.current, `note:${note.id}`, note.filename || file.name].slice(-8);
         const sheet = note.assistant_text?.trim() || lectureSheet(note);
+        if (looksLikeBinaryLeak(sheet)) {
+          setError(
+            "That file was not processed as readable lecture text (often an MP3 mistaken for a document). " +
+              "Restart the API if you just updated, then upload again — audio/video will be transcribed first.",
+          );
+          return;
+        }
+        uploadedNames.current = [...uploadedNames.current, `note:${note.id}`, note.filename || file.name].slice(-8);
         if (text) {
           const reply = await sendStudentAva(
             text,
@@ -492,6 +517,11 @@ const StudentAva: React.FC = () => {
     try {
       let sheet = "";
       if (file) {
+        const reject = await validateLectureFile(file);
+        if (reject) {
+          setError(reject);
+          return;
+        }
         setUploading(true);
         const note = await uploadLectureNotes(file);
         uploadedNames.current = [...uploadedNames.current, `note:${note.id}`, note.filename || file.name].slice(-8);
@@ -990,7 +1020,7 @@ const StudentAva: React.FC = () => {
           portalStyle={portalStyle}
           items={[
             {
-              label: "Upload file (PDF, Word, video, audio)",
+              label: "Upload lecture (PDF, DOCX, text, or A/V to transcribe)",
               icon: <FileUp size={15} aria-hidden="true" />,
               action: () => lectureInput.current?.click(),
             },
@@ -1010,7 +1040,7 @@ const StudentAva: React.FC = () => {
           onChange={(event) => {
             const file = event.target.files?.[0];
             event.target.value = "";
-            if (file) setPendingFile(file);
+            if (file) void attachLectureFile(file);
           }}
         />
         <ChatMenu

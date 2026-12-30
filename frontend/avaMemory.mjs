@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { looksLikeBinaryLeakInText } from "./avaContentGuard.mjs";
 import { communityDbEnabled, portalDbQuery } from "./communityDb.mjs";
 import { flushStore, readStore, writeStore } from "./studentStore.mjs";
 import { bumpVersion, cachedByVersion } from "./ava/cache.mjs";
@@ -15,7 +16,13 @@ function cleanId(value) {
 }
 
 function cleanContent(value) {
-  return String(value || "").replace(/\0/g, "").trim().slice(0, MAX_CONTENT);
+  let text = String(value || "").replace(/\0/g, "").trim();
+  if (looksLikeBinaryLeakInText(text)) {
+    text =
+      "That response could not be saved because it contained raw audio or binary data instead of text. " +
+      "Re-upload your file as PDF, DOCX, or text — or upload audio/video to transcribe first — then ask again.";
+  }
+  return text.slice(0, MAX_CONTENT);
 }
 
 async function ensureTables() {

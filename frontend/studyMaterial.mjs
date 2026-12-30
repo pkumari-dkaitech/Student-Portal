@@ -1,4 +1,5 @@
 /** Resolve lecture notes / analyser documents + session attachment context (AVA + voice). */
+import { looksLikeBinaryLeakInText } from "./avaContentGuard.mjs";
 
 const UPLOAD_LINE = /^\s*Uploaded\s+(.+?)\s*$/im;
 const UPLOAD_PAREN = /\(Uploaded\s+([^)]+)\)/gi;
@@ -11,6 +12,12 @@ const DOCUMENT_SCOPE_LOOSE =
 
 const EXPLICIT_DOCUMENT_REF =
   /\b(this|that|the|my|uploaded|attached)\s+(document|pdf|file|paper|notes?|slides?|lecture|report)\b|\bfrom (?:my|the|this|that) (?:notes?|slides?|document|pdf|file|report|upload)\b/i;
+
+const LECTURE_STUDY_TOOLS =
+  /\b(quiz(?:\s+me)?|flashcards?|mcqs?|test\s+me|revise|revision(?:\s+notes?)?|study\s+notes?|exam\s+pearls?|key\s+terms?|tell\s+me\s+more|go\s+deeper|explain\s+(?:that|this|it|again)|what\s+about|follow[- ]up|diagram|table|figure|illustration)\b/i;
+
+const GENERAL_CURRICULUM =
+  /\bwhat\s+is\s+(?:the\s+)?[a-z][a-z\s-]{2,40}\??$|\bdefine\s+[a-z][a-z\s-]{2,40}\b|\bexplain\s+(?:cardiology|ecg|anatomy|physiology)\b/i;
 
 export function parseStudyRefs(rawList = []) {
   const names = new Set();
@@ -96,11 +103,31 @@ export function isDocumentScopedQuestion(utterance) {
   return false;
 }
 
+export function hasActiveStudyUploads(activeFiles = []) {
+  return normalizeFileList(activeFiles).length > 0;
+}
+
 /** True when answers must stay on uploaded file excerpts (not general tutor knowledge). */
 export function shouldBindToUploadedDocuments(utterance, activeFiles = []) {
-  if (!normalizeFileList(activeFiles).length) return false;
+  if (!hasActiveStudyUploads(activeFiles)) return false;
   if (isDocumentScopedQuestion(utterance)) return true;
-  return EXPLICIT_DOCUMENT_REF.test(String(utterance || ""));
+  if (EXPLICIT_DOCUMENT_REF.test(String(utterance || ""))) return true;
+  const q = String(utterance || "").trim();
+  if (LECTURE_STUDY_TOOLS.test(q)) return true;
+  if (
+    q.length <= 120 &&
+    !GENERAL_CURRICULUM.test(q) &&
+    (/[?]\s*$/.test(q) || /\b(why|how|when|where|which|more|again|continue|yes|ok|okay)\b/i.test(q))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** Route voice/chat turns to the Document Agent while a lecture upload is active. */
+export function shouldAutoRouteLectureToDocument(utterance, activeFiles = []) {
+  if (!hasActiveStudyUploads(activeFiles)) return false;
+  return shouldBindToUploadedDocuments(utterance, activeFiles);
 }
 
 export function resolveStudyMaterial(store, userId, rawList = []) {
@@ -112,7 +139,7 @@ export function resolveStudyMaterial(store, userId, rawList = []) {
 
   for (const id of noteIds) {
     const note = notes.find((row) => row.id === id);
-    const text = String(note?.excerpt || note?.assistant_text || "").trim();
+    const text = lectureExtractedText(note);
     if (text) return materialRow("note", note, text);
   }
 
@@ -123,13 +150,19 @@ export function resolveStudyMaterial(store, userId, rawList = []) {
 
   if (names.size) {
     const note = notes.find((row) => names.has(String(row.filename || "").toLowerCase()));
-    const text = String(note?.excerpt || note?.assistant_text || "").trim();
+    const text = lectureExtractedText(note);
     if (text) return materialRow("note", note, text);
     const doc = docs.find((row) => names.has(String(row.filename || row.title || "").toLowerCase()));
     if (doc) return materialRow(doc.kind || "pdf", doc, doc.extracted_text);
   }
 
   return null;
+}
+
+function lectureExtractedText(note) {
+  const text = String(note?.processed_text || note?.excerpt || "").trim();
+  if (looksLikeBinaryLeakInText(text)) return "";
+  return text;
 }
 
 function materialRow(kind, row, extractedText) {
@@ -140,6 +173,8 @@ function materialRow(kind, row, extractedText) {
     extractedText: String(extractedText || "").trim(),
     page_count: row.page_count ?? null,
     chunkCount: chunkEstimate(extractedText),
+    summary: row.summary || null,
+    study_notes_markdown: row.study_notes_markdown || null,
   };
 }
 
