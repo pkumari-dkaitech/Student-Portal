@@ -265,6 +265,7 @@ export async function deleteAvaSession(studentId, sessionId) {
   if (store.ava_sessions[sid]?.student_id !== String(studentId)) return false;
   delete store.ava_sessions[sid];
   delete store.ava_messages[sid];
+  if (store.ava_session_digests) delete store.ava_session_digests[sid];
   writeStore(store);
   await flushStore();
   await bumpVersion(contextScope(studentId, sid));

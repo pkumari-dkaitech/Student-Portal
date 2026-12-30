@@ -172,6 +172,12 @@ const StudentAva: React.FC = () => {
   const chunks = useRef<Blob[]>([]);
   const stream = useRef<MediaStream | null>(null);
   const started = useRef(0);
+  const handoffSessionId = useRef<string | null>(null);
+  const takeHandoffSessionId = () => {
+    const id = handoffSessionId.current;
+    handoffSessionId.current = null;
+    return id ?? undefined;
+  };
   const liveDictation = useRef<{ stop: () => void } | null>(null);
   const pendingVoiceUserId = useRef<string | null>(null);
   const liveCaptionRef = useRef("");
@@ -339,6 +345,7 @@ const StudentAva: React.FC = () => {
     if (busy) return;
     stopTracks();
     voice.reset();
+    handoffSessionId.current = activeId;
     const nextId = newAvaId();
     setActiveId(nextId);
     setTurns(welcomeTurns());
@@ -434,7 +441,15 @@ const StudentAva: React.FC = () => {
         uploadedNames.current = [...uploadedNames.current, `note:${note.id}`, note.filename || file.name].slice(-8);
         const sheet = note.assistant_text?.trim() || lectureSheet(note);
         if (text) {
-          const reply = await sendStudentAva(text, undefined, uploadedNames.current, language, activeId);
+          const reply = await sendStudentAva(
+            text,
+            undefined,
+            uploadedNames.current,
+            language,
+            activeId,
+            true,
+            takeHandoffSessionId(),
+          );
           const messageId = push("assistant", `${sheet}\n\n${citedReply(reply)}`);
           setPending(reply.pending_confirmation);
           finishSpokenTurn(messageId, reply.text);
@@ -446,7 +461,15 @@ const StudentAva: React.FC = () => {
       }
       if (!text) return;
       if (!token) push("user", text);
-      const reply = await sendStudentAva(text, token, uploadedNames.current, language, activeId);
+      const reply = await sendStudentAva(
+        text,
+        token,
+        uploadedNames.current,
+        language,
+        activeId,
+        true,
+        takeHandoffSessionId(),
+      );
       const messageId = push("assistant", citedReply(reply));
       setPending(reply.pending_confirmation);
       setLiveQuiz(reply.quiz_session ?? null);
@@ -474,7 +497,14 @@ const StudentAva: React.FC = () => {
         uploadedNames.current = [...uploadedNames.current, `note:${note.id}`, note.filename || file.name].slice(-8);
         sheet = note.assistant_text?.trim() || lectureSheet(note);
       }
-      const reply = await sendStudentAvaVoice(audio, language, uploadedNames.current, activeId);
+      const reply = await sendStudentAvaVoice(
+        audio,
+        language,
+        uploadedNames.current,
+        activeId,
+        true,
+        takeHandoffSessionId(),
+      );
       const spoken = reply.transcript?.trim() || "";
       const captionFallback = liveCaptionRef.current.trim();
       const spokenPart = spoken || captionFallback;

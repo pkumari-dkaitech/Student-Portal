@@ -50,6 +50,7 @@ export function buildVoiceContext(
     activities: conversationContext?.activities || [],
     studyMaterial: conversationContext?.studyMaterial || null,
     activeStudyRefs: conversationContext?.activeStudyRefs || [],
+    cross_session_context: conversationContext?.globalSessionContext || "",
   };
 }
 

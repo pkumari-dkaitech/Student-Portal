@@ -48,6 +48,7 @@
     "test:turn-intent": "node voiceStack/turnIntent.test.mjs",
     "test:research-pipeline": "node ava/researchPipeline.test.mjs",
     "test:ava-memory": "node avaMemory.test.mjs",
+    "test:ava-session-digests": "node avaSessionDigests.test.mjs",
     "test:ava-long-memory": "node avaLongTermMemory.test.mjs",
     "test:memory-pipeline": "node memoryExtractionPipeline.test.mjs",
     "test:e2e-memory": "node e2e-memory.mjs",
