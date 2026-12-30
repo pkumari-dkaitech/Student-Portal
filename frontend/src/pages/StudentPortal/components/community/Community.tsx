@@ -35,8 +35,7 @@ const Community: React.FC = () => {
   const [roomsOpen, setRoomsOpen] = useState(false);
   const roomsTrigger = useRef<HTMLButtonElement>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const { items: notifications, refresh: loadAlerts, markSeen, markAllSeen, remove: removeNotification } =
-    useCommunityNotificationAlerts();
+  const { items: notifications, refresh: loadAlerts, markSeen } = useCommunityNotificationAlerts();
   const {
     history: moderationHistory,
     loading: moderationLoading,
@@ -67,13 +66,6 @@ const Community: React.FC = () => {
       return next;
     }, { replace: true });
   }, [searchParams, loadAlerts, setSearchParams]);
-
-  const previousTab = useRef<CommunityTab>(tab);
-  useEffect(() => {
-    const openedNotifications = tab === "notifications" && previousTab.current !== "notifications";
-    previousTab.current = tab;
-    if (openedNotifications) markAllSeen();
-  }, [tab, markAllSeen]);
 
   const tabClass = (active: boolean) =>
     [
@@ -284,7 +276,6 @@ const Community: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
-                      markSeen(note.id);
                       setTab("communities");
                       navigate(`${STUDENT_PATHS.community}/${note.channel_slug}`);
                     }}
@@ -306,13 +297,12 @@ const Community: React.FC = () => {
                     type="button"
                     onClick={(event) => {
                       event.stopPropagation();
-                      removeNotification(note.id);
+                      markSeen(note.id);
                     }}
-                    className="flex shrink-0 items-center gap-1 self-center px-3 py-2 text-xs font-semibold text-[var(--sp-ink-soft)] hover:text-red-600"
-                    aria-label={`Remove notification: ${note.title}`}
+                    className="flex shrink-0 items-center gap-1 self-center rounded-lg border border-[var(--sp-line)] bg-[var(--sp-surface)] px-3 py-2 text-xs font-semibold text-[var(--sp-ink)] hover:bg-[var(--sp-action-soft)]"
+                    aria-label={`Dismiss notification: ${note.title}`}
                   >
-                    <X size={14} aria-hidden />
-                    Remove
+                    OK
                   </button>
                 </li>
               ))}
