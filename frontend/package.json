@@ -46,6 +46,7 @@
     "test:ava-persona": "node avaPersona.test.mjs",
     "test:workflow": "node voiceStack/workflow.test.mjs",
     "test:turn-intent": "node voiceStack/turnIntent.test.mjs",
+    "test:research-pipeline": "node ava/researchPipeline.test.mjs",
     "test:ava-memory": "node avaMemory.test.mjs",
     "test:ava-long-memory": "node avaLongTermMemory.test.mjs",
     "test:memory-pipeline": "node memoryExtractionPipeline.test.mjs",

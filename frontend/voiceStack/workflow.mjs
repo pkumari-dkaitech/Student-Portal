@@ -3,6 +3,8 @@
  * Explicit new requests override an in-progress voice/chat quiz.
  */
 
+import { shouldUseResearchWorkflow } from "../ava/researchRouting.mjs";
+
 const RESEARCH_RE =
   /\b(research\s+papers?|reserch|real-?world\s+research|search\s+(?:for\s+)?(?:papers?|literature|pprs)|fetch\s+(?:research\s+)?papers?|pub\s*med|pomed|from\s+pubmed|evidence(?:-based)?|literature\s+search|journal\s+articles?|citations?|clinical\s+trials?|systematic\s+reviews?|meta-?analys(?:is|es)|pmid)\b/i;
 const QUIZ_START_RE =
@@ -41,7 +43,7 @@ export function extractQuizTopic(utterance) {
   );
 }
 
-/** @param {string} utterance @param {{ activeQuiz?: object|null }} state */
+/** @param {string} utterance @param {{ activeQuiz?: object|null, recentTurns?: Array }} state */
 export function detectWorkflow(utterance, state = {}) {
   const text = String(utterance || "").trim();
   const lower = text.toLowerCase();
@@ -51,7 +53,7 @@ export function detectWorkflow(utterance, state = {}) {
     return { id: "idle", agents: ["tutor"], clearQuiz: true, exclusive: true };
   }
 
-  if (RESEARCH_RE.test(lower)) {
+  if (RESEARCH_RE.test(lower) || shouldUseResearchWorkflow(text, { recent_turns: state.recentTurns })) {
     return { id: "research", agents: WORKFLOW_AGENTS.research, clearQuiz: true, exclusive: true };
   }
   if (QUIZ_START_RE.test(lower)) {

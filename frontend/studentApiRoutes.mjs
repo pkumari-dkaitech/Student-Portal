@@ -280,6 +280,7 @@ function ensurePlatformChannels(store) {
   if (!store.friends) store.friends = {};
   if (!store.friend_requests) store.friend_requests = {};
   if (!store.blocks) store.blocks = {};
+  if (!store.community_notification_dismissals) store.community_notification_dismissals = {};
 
   const seed = [
     {
@@ -416,7 +417,35 @@ function communityMessagePreview(message) {
   return body.slice(0, 120) || "New message";
 }
 
+const DISMISSED_NOTIFICATION_CAP = 400;
+
+function dismissedCommunityNotificationIds(store, userId) {
+  const byUser = store.community_notification_dismissals?.[userId];
+  if (!byUser || typeof byUser !== "object") return new Set();
+  return new Set(Object.keys(byUser));
+}
+
+function dismissCommunityNotification(store, userId, notificationId) {
+  const id = String(notificationId || "").trim();
+  if (!id) return false;
+  if (!store.community_notification_dismissals) store.community_notification_dismissals = {};
+  if (!store.community_notification_dismissals[userId]) store.community_notification_dismissals[userId] = {};
+  const row = store.community_notification_dismissals[userId];
+  row[id] = new Date().toISOString();
+  const keys = Object.keys(row);
+  if (keys.length > DISMISSED_NOTIFICATION_CAP) {
+    keys
+      .sort((a, b) => String(row[a]).localeCompare(String(row[b])))
+      .slice(0, keys.length - DISMISSED_NOTIFICATION_CAP)
+      .forEach((key) => {
+        delete row[key];
+      });
+  }
+  return true;
+}
+
 async function listCommunityNotifications(store, actor, limit = 20) {
+  const dismissed = dismissedCommunityNotificationIds(store, actor.user_id);
   const requestsData = listMyJoinRequests(store, actor);
   const notifications = requestsData.incoming.map((item) => ({
     id: `req:${item.channel_id}:${item.user_id}`,
@@ -466,7 +495,9 @@ async function listCommunityNotifications(store, actor, limit = 20) {
     });
   }
 
-  return { notifications };
+  return {
+    notifications: notifications.filter((note) => !dismissed.has(note.id)),
+  };
 }
 
 function isCommunityModerator(store, slug, userId) {
@@ -1936,6 +1967,29 @@ export function mountStudentApiRoutes(app) {
     const limit = Number(req.query.limit) || 20;
     return res.json(await listCommunityNotifications(store, user, limit));
   });
+
+  async function handleDismissCommunityNotification(req, res) {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    try {
+      const store = ensurePlatformChannels(await storeForRequest());
+      const notificationId = decodeURIComponent(String(req.params.notificationId || "").trim());
+      if (!notificationId) {
+        return res.status(400).json({ detail: "Notification id is required." });
+      }
+      if (!dismissCommunityNotification(store, user.user_id, notificationId)) {
+        return res.status(400).json({ detail: "Notification id is invalid." });
+      }
+      await persistStoreNow(store);
+      return res.json({ ok: true, id: notificationId });
+    } catch (err) {
+      console.error("dismiss community notification failed", err.message);
+      return res.status(500).json({ detail: "Could not remove that notification. Try again." });
+    }
+  }
+
+  app.delete("/api/student/community/notifications/:notificationId", handleDismissCommunityNotification);
+  app.post("/api/student/community/notifications/:notificationId/dismiss", handleDismissCommunityNotification);
 
   app.post("/api/student/community/groups", (req, res) => {
     const user = requireLocalStudent(req, res);

@@ -5,7 +5,12 @@ const EMPTY_TUTOR_FALLBACK =
 
 export function composeChatScript(verifiedOutputs, style) {
   if (!verifiedOutputs.length) return EMPTY_TUTOR_FALLBACK;
-  if (verifiedOutputs.length === 1) return verifiedOutputs[0].text.trim();
+  if (verifiedOutputs.length === 1) {
+    const row = verifiedOutputs[0];
+    const limit = row.agent === "research" || row.researchUsed ? 14000 : style.verbosity === "brief" ? 6000 : 9000;
+    const text = row.text.trim();
+    return text.length <= limit ? text : `${text.slice(0, limit).replace(/\s+\S*$/, "").trim()}…`;
+  }
   const merged = verifiedOutputs.map((row) => row.text).join("\n\n");
   const limit = style.verbosity === "brief" ? 6000 : 9000;
   return merged.length <= limit ? merged.trim() : `${merged.slice(0, limit).replace(/\s+\S*$/, "").trim()}…`;
@@ -16,7 +21,12 @@ export function composeSpokenScript(verifiedOutputs, style) {
     return prepareForSpeech(EMPTY_TUTOR_FALLBACK);
   }
   if (verifiedOutputs.length === 1) {
-    return prepareForSpeech(sweetenLocalText(verifiedOutputs[0].text));
+    const row = verifiedOutputs[0];
+    const isResearch = row.agent === "research" || row.researchUsed;
+    const limit = isResearch ? 12000 : style.verbosity === "brief" ? 2400 : 4000;
+    const single = row.text;
+    if (single.length <= limit) return prepareForSpeech(sweetenLocalText(single));
+    return prepareForSpeech(sweetenLocalText(truncateComplete(single, limit)));
   }
   const merged = verifiedOutputs.map((row) => row.text).join("\n\n");
   const trimmed = truncateComplete(merged, style.verbosity === "brief" ? 2400 : 4000);
