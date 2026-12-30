@@ -50,6 +50,7 @@ import {
 } from "./avaPersona.mjs";
 import {
   attachRoomEventStream,
+  getDmPresenceFields,
   issueRealtimeTicket,
   notifyDirectChanged,
   notifyRoomChanged,
@@ -1752,6 +1753,8 @@ export function mountStudentApiRoutes(app) {
 
   // ---- direct messages ----
   function threadPayload(store, viewer, thread, other) {
+    const presence =
+      other?.user_id ? getDmPresenceFields(other.user_id) : { last_seen_at: null, presence_expires_at: null };
     return {
       id: thread.id,
       updated_at: thread.updated_at,
@@ -1768,8 +1771,8 @@ export function mountStudentApiRoutes(app) {
       preview: thread.preview || "",
       last_message_at: thread.updated_at,
       unread_count: 0,
-      last_seen_at: null,
-      presence_expires_at: null,
+      last_seen_at: presence.last_seen_at,
+      presence_expires_at: presence.presence_expires_at,
       delivery_cursor: null,
       has_avatar: false,
     };
