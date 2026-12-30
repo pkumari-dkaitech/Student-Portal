@@ -146,6 +146,22 @@ export async function insertCommunityMessage(message, clientMessageId) {
   return rowToMessage(result.rows[0]);
 }
 
+export async function listRecentCommunityMessagesForViewer(viewerUserId, channelSlugs, limit = 20) {
+  const db = getPool();
+  if (!db || !channelSlugs?.length) return [];
+  await ensureCommunityDb();
+  const cap = Math.min(Math.max(Number(limit) || 20, 1), 30);
+  const result = await db.query(
+    `SELECT id, channel_slug, author_id, author_name, author_institution, author_course_year, body, created_at
+     FROM student_community_messages
+     WHERE author_id <> $1 AND channel_slug = ANY($2::text[])
+     ORDER BY created_at DESC
+     LIMIT $3`,
+    [viewerUserId, channelSlugs, cap],
+  );
+  return result.rows.map(rowToMessage);
+}
+
 export async function listCommunityActivityTimestamps(userId) {
   const db = getPool();
   if (!db) return [];

@@ -39,6 +39,7 @@
     "build": "tsc && vite build",
     "serve": "node server.mjs",
     "preview": "vite preview",
+    "test:community-moderation": "node communityModerationLocal.test.mjs",
     "test:pins": "node messagePins.test.mjs",
     "test:voice": "node voiceStack/voiceStack.test.mjs",
     "test:document": "node documentGrounding.test.mjs && node studyMaterial.test.mjs",
