@@ -98,6 +98,10 @@ import {
   normalizeAvaSessionId,
 } from "./avaMemory.mjs";
 import {
+  getGlobalContext,
+  scheduleSessionDigestUpdate,
+} from "./avaSessionDigests.mjs";
+import {
   automaticExtractionEnabled,
   automaticExtractionEvaluation,
   clearAvaMemories,
@@ -836,7 +840,10 @@ async function llmReplyCore(message, user, language = "en", activeFiles = [], co
   const activityContext = (conversationContext?.activities || [])
     .map((row) => `- ${row.source}/${row.event_type}: ${row.topic_text || row.outcome || "activity"}`)
     .join("\n");
-  const contextualSystem = activityContext ? `${finalSystem}\n\nRecent study activity for personalization only:\n${activityContext}` : finalSystem;
+  let contextualSystem = activityContext ? `${finalSystem}\n\nRecent study activity for personalization only:\n${activityContext}` : finalSystem;
+  if (conversationContext?.globalSessionContext) {
+    contextualSystem = `${contextualSystem}\n\n${conversationContext.globalSessionContext}`;
+  }
 
   const history = avaHistoryMessages(conversationContext);
   if (process.env.AVA_LOG_PROMPTS === "1") {
@@ -1540,6 +1547,19 @@ async function backfillAvaMemoriesFromHistory(user) {
   }
 }
 
+function avaCrossSessionEnabled(user, context) {
+  return context?.preserveMemory !== false && user?.ava_memory?.enabled !== false;
+}
+
+function scheduleAvaDigests(user, sessionId, context, { previousSessionId } = {}) {
+  if (!avaCrossSessionEnabled(user, context)) return;
+  scheduleSessionDigestUpdate(user.user_id, sessionId);
+  const previous = normalizeAvaSessionId(previousSessionId || "");
+  if (previous && previous !== sessionId) {
+    scheduleSessionDigestUpdate(user.user_id, previous, { force: true });
+  }
+}
+
 async function enrichAvaContext(user, message, context, activeFiles = []) {
   await backfillAvaMemoriesFromHistory(user);
   const memories = user.ava_memory?.enabled === false ? [] : await retrieveAvaMemories(user.user_id, message, 6);
@@ -1548,7 +1568,11 @@ async function enrichAvaContext(user, message, context, activeFiles = []) {
   const store = ensurePlatformChannels(readStore());
   const activeStudyRefs = activeStudyRefsFromTurns(context?.recentTurns, parseActiveFiles(activeFiles));
   const studyMaterial = resolveStudyMaterial(store, user.user_id, activeStudyRefs);
-  return { ...context, memories, activities, gaps, activeStudyRefs, studyMaterial };
+  const globalSessionContext =
+    avaCrossSessionEnabled(user, context) && context?.sessionId
+      ? await getGlobalContext(user.user_id, context.sessionId, message)
+      : "";
+  return { ...context, memories, activities, gaps, activeStudyRefs, studyMaterial, globalSessionContext };
 }
 
 async function maybeExtractAvaMemory(user, message, activeFiles, sourceMessageId = null) {
@@ -1582,7 +1606,7 @@ export function attachVoiceOrchestratorWs(httpServer) {
   attachVoiceAssistantWs(httpServer, {
     sessionCookie: SESSION_COOKIE,
     userFromSession,
-    onTextTurn: async (user, { text, language, activeFiles, sessionId, preserveMemory }) => {
+    onTextTurn: async (user, { text, language, activeFiles, sessionId, previousSessionId, preserveMemory }) => {
       const store = await storeForRequest();
       const sid = normalizeAvaSessionId(sessionId);
       const baseContext = await buildAvaContext(user.user_id, sid, { preserveMemory });
@@ -1597,6 +1621,7 @@ export function attachVoiceOrchestratorWs(httpServer) {
       if (!result?.text) throw new Error("Orchestrator returned no text");
       await appendAvaMessage(user.user_id, sid, "assistant", result.text, { channel: "websocket" });
       await maybeExtractAvaMemory(user, text, resolvedFiles, userTurn?.id);
+      scheduleAvaDigests(user, sid, context, { previousSessionId });
       return result;
     },
   });
@@ -4054,6 +4079,7 @@ export function mountStudentApiRoutes(app) {
     const message = String(req.body?.message || "");
     const language = String(req.body?.language || "en").toLowerCase();
     const sessionId = normalizeAvaSessionId(req.body?.session_id);
+    const previousSessionId = req.body?.previous_session_id;
     const preserveMemory = req.body?.preserve_memory !== false;
     let conversationContext = await enrichAvaContext(
       user,
@@ -4085,6 +4111,7 @@ export function mountStudentApiRoutes(app) {
       if (memoryReply) {
         memoryReply.session_id = sessionId;
         await appendAvaMessage(user.user_id, sessionId, "assistant", memoryReply.text, { channel: "chat", tools_used: memoryReply.tools_used });
+        scheduleAvaDigests(user, sessionId, conversationContext, { previousSessionId });
         return res.json(memoryReply);
       }
       const store = await storeForRequest();
@@ -4102,6 +4129,7 @@ export function mountStudentApiRoutes(app) {
         });
         await appendAvaMessage(user.user_id, sessionId, "assistant", reply.text, { channel: "chat", tools_used: reply.tools_used });
         await maybeExtractAvaMemory(user, message, activeFiles, userTurn?.id);
+        scheduleAvaDigests(user, sessionId, conversationContext, { previousSessionId });
         console.info("[ava-chat] reply", {
           path: "orchestrator",
           tools: reply.tools_used,
@@ -4115,6 +4143,7 @@ export function mountStudentApiRoutes(app) {
         : resolveAvaAssistantReply(message, user, sessionId);
       await appendAvaMessage(user.user_id, sessionId, "assistant", reply.text, { channel: "chat", tools_used: reply.tools_used });
       await maybeExtractAvaMemory(user, message, activeFiles, userTurn?.id);
+      scheduleAvaDigests(user, sessionId, conversationContext, { previousSessionId });
       console.info("[ava-chat] reply", {
         path: llm ? "llm" : "fallback",
         tools: reply.tools_used,
@@ -4125,6 +4154,7 @@ export function mountStudentApiRoutes(app) {
       console.error("assistant chat failed", err.message);
       const reply = resolveAvaAssistantReply(message, user, sessionId);
       try { await appendAvaMessage(user.user_id, sessionId, "assistant", reply.text, { channel: "chat", fallback: true }); } catch {}
+      scheduleAvaDigests(user, sessionId, conversationContext, { previousSessionId });
       return res.json(reply);
     }
   });
@@ -4149,6 +4179,7 @@ export function mountStudentApiRoutes(app) {
       }
       const language = String(upload.fields.language || "en").trim().toLowerCase() || "en";
       const sessionId = normalizeAvaSessionId(upload.fields.session_id);
+      const previousSessionId = upload.fields.previous_session_id;
       const preserveMemory = String(upload.fields.preserve_memory || "true").toLowerCase() !== "false";
       const transcript = await transcribeClip(audio.data, {
         filename: audio.filename,
@@ -4203,6 +4234,7 @@ export function mountStudentApiRoutes(app) {
       reply.session_id = sessionId;
       await appendAvaMessage(user.user_id, sessionId, "assistant", reply.text, { channel: "voice", tools_used: reply.tools_used });
       await maybeExtractAvaMemory(user, transcript, activeFiles, userTurn?.id);
+      scheduleAvaDigests(user, sessionId, conversationContext, { previousSessionId });
       return res.json(reply);
     } catch (err) {
       console.error("assistant voice failed", err.message);

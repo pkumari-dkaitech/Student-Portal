@@ -53,6 +53,7 @@ export function attachVoiceAssistantWs(server, { userFromSession, sessionCookie 
         const language = String(message.language || "en").toLowerCase();
         const activeFiles = Array.isArray(message.active_files) ? message.active_files : [];
         const sessionId = String(message.session_id || "").trim();
+        const previousSessionId = String(message.previous_session_id || "").trim();
         const preserveMemory = message.preserve_memory !== false;
         if (!text) {
           sendJson(ws, { type: "voice.error", detail: "Missing text" });
@@ -60,7 +61,14 @@ export function attachVoiceAssistantWs(server, { userFromSession, sessionCookie 
         }
         sendJson(ws, { type: "voice.processing" });
         try {
-          const reply = await onTextTurn(user, { text, language, activeFiles, sessionId, preserveMemory });
+          const reply = await onTextTurn(user, {
+            text,
+            language,
+            activeFiles,
+            sessionId,
+            previousSessionId,
+            preserveMemory,
+          });
           sendJson(ws, {
             type: "voice.reply",
             text: reply.text,

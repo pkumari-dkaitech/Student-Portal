@@ -964,6 +964,7 @@ export async function sendStudentAva(
   language: "en" | "hi" | "hinglish" | "el" | "es" | "auto" = "en",
   sessionId?: string,
   preserveMemory = true,
+  previousSessionId?: string,
 ): Promise<StudentAvaReply> {
   const response = await apiClient.post<StudentAvaReply>("/api/student/assistant/chat", {
     message,
@@ -972,6 +973,7 @@ export async function sendStudentAva(
     language,
     session_id: sessionId,
     preserve_memory: preserveMemory,
+    previous_session_id: previousSessionId ?? null,
   });
   return response.data;
 }
@@ -982,6 +984,7 @@ export async function sendStudentAvaVoice(
   activeFiles?: string[],
   sessionId?: string,
   preserveMemory = true,
+  previousSessionId?: string,
 ): Promise<StudentAvaReply> {
   const body = new FormData();
   const { filename, contentType } = audioUploadFromBlob(audio);
@@ -989,6 +992,7 @@ export async function sendStudentAvaVoice(
   body.append("language", language);
   body.append("active_files", JSON.stringify(activeFiles ?? []));
   if (sessionId) body.append("session_id", sessionId);
+  if (previousSessionId) body.append("previous_session_id", previousSessionId);
   body.append("preserve_memory", String(preserveMemory));
   const response = await apiClient.post<StudentAvaReply>("/api/student/assistant/voice", body, { timeout: 120000 });
   return response.data;
