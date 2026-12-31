@@ -75,7 +75,7 @@ async function api(path, { method = "GET", body } = {}) {
     },
     body: body ? JSON.stringify(body) : undefined,
   });
-  return { status: res.status, data: await res.json() };
+  return { status: res.status, data: await res.json(), cacheControl: res.headers.get("cache-control") };
 }
 
 const server = spawn("node", ["server.mjs"], {
@@ -121,8 +121,23 @@ try {
   } else if ((profile.data?.total || 0) < 1) {
     console.error("  ✗ memory-profile total", profile.data?.total, profile.data);
     failed += 1;
+  } else if (!/no-store/i.test(profile.cacheControl || "")) {
+    console.error("  ✗ memory-profile Cache-Control", profile.cacheControl);
+    failed += 1;
   } else {
-    console.log(`  ✓ memory-profile total=${profile.data.total}`);
+    console.log(`  ✓ memory-profile total=${profile.data.total} (${profile.cacheControl})`);
+  }
+
+  const refreshed = await api("/api/student/assistant/memory-profile?t=2");
+  const recs = await api("/api/student/assistant/recommendations?t=2");
+  if (refreshed.status !== 200 || !Array.isArray(refreshed.data?.memories) || refreshed.data.total !== profile.data?.total) {
+    console.error("  ✗ memory-profile refresh", refreshed.status, refreshed.data);
+    failed += 1;
+  } else if (recs.status !== 200 || !Array.isArray(recs.data?.recommendations) || !/no-store/i.test(recs.cacheControl || "")) {
+    console.error("  ✗ recommendations refresh", recs.status, recs.cacheControl, recs.data);
+    failed += 1;
+  } else {
+    console.log("  ✓ memory-profile refresh returns live uncached data");
   }
 
   const casualRecall = await api("/api/student/assistant/chat", {
