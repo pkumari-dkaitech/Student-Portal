@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Ban, Camera, Check, Pencil, Plus, ShieldCheck, Trash2, X } from "lucide-react";
 import {
   deleteStudentAvatar,
@@ -87,6 +87,8 @@ const StudentSettings: React.FC = () => {
   const [unblockBusyId, setUnblockBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [memoryRefreshing, setMemoryRefreshing] = useState(false);
+  const [memoryRefreshError, setMemoryRefreshError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const loadAvatar = async (hasAvatar: boolean) => {
@@ -112,10 +114,23 @@ const StudentSettings: React.FC = () => {
   const profileId = profile?.id ?? null;
 
   const [recommendations, setRecommendations] = useState<StudentAvaRecommendation[]>([]);
-  const refreshMemoryProfile = () => {
-    void fetchStudentAvaRecommendations().then(setRecommendations).catch(() => setRecommendations([]));
-    return fetchStudentAvaMemoryProfile().then(setMemoryProfile).catch(() => setMemoryProfile(null));
-  };
+  const refreshMemoryProfile = useCallback(async (isManual = false) => {
+    setMemoryRefreshing(true);
+    if (isManual) setMemoryRefreshError(null);
+    try {
+      const [profile, recs] = await Promise.all([
+        fetchStudentAvaMemoryProfile(),
+        fetchStudentAvaRecommendations().catch(() => [] as StudentAvaRecommendation[]),
+      ]);
+      setMemoryProfile(profile);
+      setRecommendations(recs);
+    } catch (err) {
+      if (isManual) setMemoryRefreshError(apiDetail(err, "Could not refresh AVA memories."));
+      else setMemoryProfile(null);
+    } finally {
+      setMemoryRefreshing(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (!profileId) return;
@@ -142,7 +157,7 @@ const StudentSettings: React.FC = () => {
           setInterests(profile.interests ?? []);
         }
       });
-    void refreshMemoryProfile();
+    void refreshMemoryProfile(false);
     return () => {
       active = false;
       setAvatarSrc((prev) => {
@@ -150,7 +165,7 @@ const StudentSettings: React.FC = () => {
         return null;
       });
     };
-  }, [profileId]);
+  }, [profileId, refreshMemoryProfile]);
 
   useEffect(() => {
     if (!profileId) return;
@@ -552,8 +567,18 @@ const StudentSettings: React.FC = () => {
                   <h3 className="text-sm font-semibold text-[var(--sp-ink)]">What AVA remembers about me</h3>
                   <p className="text-xs text-[var(--sp-ink-soft)]">{memoryProfile?.total ?? 0} active memories. You can correct or delete every insight.</p>
                 </div>
-                <button type="button" onClick={() => void refreshMemoryProfile()} className="text-xs font-semibold text-[var(--sp-action)]">Refresh</button>
+                <button
+                  type="button"
+                  disabled={memoryRefreshing}
+                  onClick={() => void refreshMemoryProfile(true)}
+                  className="text-xs font-semibold text-[var(--sp-action)] disabled:opacity-50"
+                >
+                  {memoryRefreshing ? "Refreshing…" : "Refresh"}
+                </button>
               </div>
+              {memoryRefreshError && (
+                <p className="mt-2 text-xs font-medium text-red-700">{memoryRefreshError}</p>
+              )}
               {memoryProfile && (
                 <>
                   <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">

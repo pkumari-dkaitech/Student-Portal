@@ -933,9 +933,27 @@ export type StudentAvaMemoryProfile = {
   interests: StudentAvaMemory[]; memories: StudentAvaMemory[];
 };
 
+const noStoreGet = () => ({
+  headers: { "Cache-Control": "no-cache", Pragma: "no-cache" },
+  params: { t: Date.now() },
+});
+
 export async function fetchStudentAvaMemoryProfile(): Promise<StudentAvaMemoryProfile> {
-  const response = await apiClient.get<StudentAvaMemoryProfile>("/api/student/assistant/memory-profile");
-  return response.data;
+  const response = await apiClient.get<StudentAvaMemoryProfile>(
+    "/api/student/assistant/memory-profile",
+    noStoreGet(),
+  );
+  const data = response.data;
+  if (
+    !data ||
+    typeof data !== "object" ||
+    !Array.isArray(data.memories) ||
+    !data.by_layer ||
+    typeof data.by_layer !== "object"
+  ) {
+    throw new Error("Invalid memory profile");
+  }
+  return data;
 }
 
 export type StudentAvaRecommendation = {
@@ -945,8 +963,11 @@ export type StudentAvaRecommendation = {
 };
 
 export async function fetchStudentAvaRecommendations(): Promise<StudentAvaRecommendation[]> {
-  const response = await apiClient.get<{ recommendations: StudentAvaRecommendation[] }>("/api/student/assistant/recommendations");
-  return response.data.recommendations;
+  const response = await apiClient.get<{ recommendations: StudentAvaRecommendation[] }>(
+    "/api/student/assistant/recommendations",
+    noStoreGet(),
+  );
+  return Array.isArray(response.data?.recommendations) ? response.data.recommendations : [];
 }
 
 export async function updateStudentAvaMemory(memoryId: string, payload: Partial<{ value: string; subject: string; importance: StudentAvaMemory["importance"]; feedback: "useful" | "incorrect" }>): Promise<StudentAvaMemory> {

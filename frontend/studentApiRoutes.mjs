@@ -3986,6 +3986,7 @@ export function mountStudentApiRoutes(app) {
   app.get("/api/student/assistant/memory-profile", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
+    res.setHeader("Cache-Control", "private, no-store");
     return res.json(await getAvaMemoryProfile(user.user_id));
   });
 
@@ -4034,6 +4035,7 @@ export function mountStudentApiRoutes(app) {
   app.get("/api/student/assistant/recommendations", async (req, res) => {
     const user = requireLocalStudent(req, res);
     if (!user) return;
+    res.setHeader("Cache-Control", "private, no-store");
     if (user.ava_memory?.enabled === false) return res.json({ recommendations: [] });
     const [memories, learning] = await Promise.all([listAvaMemories(user.user_id, { limit: 1000 }), loadAvaLearning(user.user_id)]);
     return res.json({ recommendations: buildRecommendations({ memories, learning, store: readStore(), studentId: user.user_id }) });
