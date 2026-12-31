@@ -53,6 +53,7 @@ import {
   ELEVENLABS_MODEL_ID,
   ELEVENLABS_VOICE_SETTINGS,
   prepareForSpeech,
+  stripCitationBlocks,
   avaSystemPrompt,
   elevenLabsConfigured,
   resolveElevenLabsVoice,
@@ -67,8 +68,19 @@ import {
   notifyRoomChanged,
 } from "./studentRealtime.mjs";
 import { buildResearchBrief, runMedicalSearch } from "./medicalSearch.mjs";
+import { sanitizeLogMessage } from "./logSanitize.mjs";
+import {
+  answerAvaPhoto,
+  enrichAvaStudyReply,
+  readAvaPhoto,
+  saveAvaPhoto,
+  validateAvaPhoto,
+} from "./avaStudyMedia.mjs";
 import {
   activeStudyRefsFromTurns,
+  filterMedicalActiveFiles,
+  isNonMedicalStudyMaterial,
+  NON_MEDICAL_UPLOAD,
   resolveSessionActiveFiles,
   resolveStudyMaterial,
   shouldBindToUploadedDocuments,
@@ -707,6 +719,30 @@ function avaReply(text, tools = ["help"], metadata = {}) {
   };
 }
 
+function avaAssistantMetadata(channel, reply, extra = {}) {
+  return {
+    channel,
+    tools_used: reply.tools_used,
+    citations: reply.citations || [],
+    images: reply.images || [],
+    ...extra,
+  };
+}
+
+function resolveMedicalSessionActiveFiles(user, clientFiles, conversationContext, store) {
+  const merged = resolveSessionActiveFiles(parseActiveFiles(clientFiles), conversationContext);
+  return filterMedicalActiveFiles(store, user.user_id, merged);
+}
+
+async function finalizeAvaStudyReply(reply, question, channel = "chat") {
+  const cleaned = {
+    ...reply,
+    text: stripCitationBlocks(reply?.text || ""),
+  };
+  if (cleaned.quiz_session) return cleaned;
+  return enrichAvaStudyReply(cleaned, question, { channel, attachImage: true });
+}
+
 const FLASHCARD_COUNT = 8;
 const QUIZ_COUNT = 5;
 const STUDY_EXCERPT_CHARS = 12_000;
@@ -786,6 +822,7 @@ function lectureContextFor(user, activeFiles = [], studyMaterial = null) {
   const store = ensurePlatformChannels(readStore());
   const material = studyMaterial || resolveStudyMaterial(store, user.user_id, refs);
   if (!material?.extractedText) return "";
+  if (isNonMedicalStudyMaterial(material.extractedText)) return NON_MEDICAL_UPLOAD;
   const excerpt = String(material.extractedText).trim().slice(0, 12_000);
   const summaryBlock = material.summary ? `Brief summary (from their lecture):\n${material.summary}\n\n` : "";
   const notesBlock = material.study_notes_markdown
@@ -806,7 +843,7 @@ async function llmReply(message, user, language = "en", activeFiles = [], conver
   try {
     return await llmReplyCore(message, user, language, activeFiles, conversationContext, { key, base, model, ...options });
   } catch (err) {
-    console.error("llm request failed", err.message);
+    console.error("llm request failed", sanitizeLogMessage(err.message));
     return null;
   }
 }
@@ -832,7 +869,8 @@ async function llmReplyCore(message, user, language = "en", activeFiles = [], co
     "The language of THIS reply must follow the current-turn language rule above, even if earlier turns were in another language. " +
     "The student's latest message is the question to answer now — never respond as if they already explained a topic when they only asked about it.";
   const channel = config?.channel === "chat" ? "chat" : "voice";
-  const bindDocuments = shouldBindToUploadedDocuments(message, activeFiles);
+  const store = ensurePlatformChannels(readStore());
+  const bindDocuments = shouldBindToUploadedDocuments(message, activeFiles, store, user.user_id);
   const filesForContext = bindDocuments ? activeFiles : [];
   const attachedDocGuard = bindDocuments
     ? "This question is about the student's uploaded file(s). Use ONLY the excerpts below for facts — do not pull unrelated topics from earlier chat turns."
@@ -840,6 +878,7 @@ async function llmReplyCore(message, user, language = "en", activeFiles = [], co
       ? "The student has uploads in this session, but this question is general medical study — answer from standard curriculum knowledge. Do not restrict yourself to upload excerpts unless they explicitly asked about their file."
       : "";
   const docContext = lectureContextFor(user, filesForContext, conversationContext?.studyMaterial);
+  if (docContext === NON_MEDICAL_UPLOAD) return NON_MEDICAL_UPLOAD;
   const system = docContext
     ? `${avaSystemPrompt(user, { channel })}\n\n${languageLine}\n\n${turnLanguageGuard}\n\n${attachedDocGuard}\n\n${docContext}`
     : `${avaSystemPrompt(user, { channel })}\n\n${languageLine}\n\n${turnLanguageGuard}${attachedDocGuard ? `\n\n${attachedDocGuard}` : ""}`;
@@ -874,7 +913,7 @@ async function llmReplyCore(message, user, language = "en", activeFiles = [], co
     body: JSON.stringify({
       model,
       temperature: 0.4,
-      max_tokens: channel === "chat" ? 1100 : 520,
+      max_tokens: channel === "chat" ? 1400 : 560,
       messages: [
         { role: "system", content: contextualSystem },
         ...history,
@@ -884,7 +923,7 @@ async function llmReplyCore(message, user, language = "en", activeFiles = [], co
   });
   if (!response.ok) {
     const detail = await response.text();
-    console.error("llm http error", response.status, detail.slice(0, 200));
+    console.error("llm http error", response.status, sanitizeLogMessage(detail));
     return null;
   }
   const data = await response.json();
@@ -1447,9 +1486,9 @@ async function orchestratedVoiceTurn(
 ) {
   const activityKeys = workspaceActivityDayKeys(store, user.user_id);
   const streakDays = streakFromDayKeys(activityKeys);
-  const mergedActiveFiles = [
+  const mergedActiveFiles = filterMedicalActiveFiles(store, user.user_id, [
     ...new Set([...parseActiveFiles(activeFiles), ...(conversationContext?.activeStudyRefs || [])]),
-  ];
+  ]);
   return voiceGatewayTextTurn({
     utterance,
     user,
@@ -4103,7 +4142,8 @@ export function mountStudentApiRoutes(app) {
       message,
       await buildAvaContext(user.user_id, sessionId, { preserveMemory }),
     );
-    const activeFiles = resolveSessionActiveFiles(parseActiveFiles(req.body?.active_files), conversationContext);
+    const store = await storeForRequest();
+    const activeFiles = resolveMedicalSessionActiveFiles(user, req.body?.active_files, conversationContext, store);
     if (message.length > 1000) {
       return res.status(400).json({ detail: "Enter a message of up to 1000 characters." });
     }
@@ -4131,20 +4171,23 @@ export function mountStudentApiRoutes(app) {
         scheduleAvaDigests(user, sessionId, conversationContext, { previousSessionId });
         return res.json(memoryReply);
       }
-      const store = await storeForRequest();
       const orchestrated = voiceOrchestratorEnabled()
         ? await orchestratedVoiceTurn(message, user, language, activeFiles, store, conversationContext, { channel: "chat" })
         : null;
       if (orchestrated?.text) {
-        const reply = avaReply(orchestrated.text, orchestrated.tools_used, {
-          citations: orchestrated.citations || [],
-          learning: orchestrated.learning || null,
-          quiz_session: orchestrated.quiz_session || null,
-          workflow: orchestrated.workflow || null,
-          session_id: sessionId,
-          ai_available: true,
-        });
-        await appendAvaMessage(user.user_id, sessionId, "assistant", reply.text, { channel: "chat", tools_used: reply.tools_used });
+        const reply = await finalizeAvaStudyReply(
+          avaReply(orchestrated.text, orchestrated.tools_used, {
+            citations: orchestrated.citations || [],
+            learning: orchestrated.learning || null,
+            quiz_session: orchestrated.quiz_session || null,
+            workflow: orchestrated.workflow || null,
+            session_id: sessionId,
+            ai_available: true,
+          }),
+          message,
+          "chat",
+        );
+        await appendAvaMessage(user.user_id, sessionId, "assistant", reply.text, avaAssistantMetadata("chat", reply));
         await maybeExtractAvaMemory(user, message, activeFiles, userTurn?.id);
         scheduleAvaDigests(user, sessionId, conversationContext, { previousSessionId });
         console.info("[ava-chat] reply", {
@@ -4155,10 +4198,14 @@ export function mountStudentApiRoutes(app) {
         return res.json(reply);
       }
       const llm = await llmReply(message, user, language, activeFiles, conversationContext, { channel: "chat" });
-      const reply = llm
-        ? avaReply(llm, activeFiles.length ? ["llm", "lecture"] : ["llm"], { session_id: sessionId, ai_available: true })
-        : resolveAvaAssistantReply(message, user, sessionId);
-      await appendAvaMessage(user.user_id, sessionId, "assistant", reply.text, { channel: "chat", tools_used: reply.tools_used });
+      const reply = await finalizeAvaStudyReply(
+        llm
+          ? avaReply(llm, activeFiles.length ? ["llm", "lecture"] : ["llm"], { session_id: sessionId, ai_available: true })
+          : resolveAvaAssistantReply(message, user, sessionId),
+        message,
+        "chat",
+      );
+      await appendAvaMessage(user.user_id, sessionId, "assistant", reply.text, avaAssistantMetadata("chat", reply));
       await maybeExtractAvaMemory(user, message, activeFiles, userTurn?.id);
       scheduleAvaDigests(user, sessionId, conversationContext, { previousSessionId });
       console.info("[ava-chat] reply", {
@@ -4180,35 +4227,50 @@ export function mountStudentApiRoutes(app) {
     const user = requireLocalStudent(req, res);
     if (!user) return;
     try {
-      if (!transcriptionConfigured()) {
-        return res.status(503).json({
-          detail: "Voice transcription is not available right now. Try typing your question or try again later.",
-        });
-      }
       const type = String(req.headers["content-type"] || "");
       if (!type.includes("multipart/form-data")) {
         return res.status(400).json({ detail: "Send a multipart audio clip." });
       }
       const upload = await readMultipartUpload(req);
       const audio = upload.file;
-      if (!audio?.data?.length) {
+      const caption = String(upload.fields.caption || "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!audio?.data?.length && caption.length < 2) {
         return res.status(400).json({ detail: "Record a short clip, then send it." });
       }
       const language = String(upload.fields.language || "en").trim().toLowerCase() || "en";
       const sessionId = normalizeAvaSessionId(upload.fields.session_id);
       const previousSessionId = upload.fields.previous_session_id;
       const preserveMemory = String(upload.fields.preserve_memory || "true").toLowerCase() !== "false";
-      const transcript = await transcribeClip(audio.data, {
-        filename: audio.filename,
-        contentType: audio.contentType,
-        language,
-      });
+      let transcript = "";
+      try {
+        if (!audio?.data?.length) throw new Error("Record a short clip, then send it.");
+        if (!transcriptionConfigured()) {
+          const err = new Error("Voice transcription is not available right now. Try typing your question or try again later.");
+          err.statusCode = 503;
+          throw err;
+        }
+        transcript = await transcribeClip(audio.data, {
+          filename: audio.filename,
+          contentType: audio.contentType,
+          language,
+        });
+      } catch (err) {
+        if (caption.length >= 2) {
+          console.error("assistant voice transcription fallback", sanitizeLogMessage(err.message));
+          transcript = caption;
+        } else {
+          throw err;
+        }
+      }
       let conversationContext = await enrichAvaContext(
         user,
         transcript,
         await buildAvaContext(user.user_id, sessionId, { preserveMemory }),
       );
-      const activeFiles = resolveSessionActiveFiles(parseActiveFiles(upload.fields.active_files), conversationContext);
+      const store = await storeForRequest();
+      const activeFiles = resolveMedicalSessionActiveFiles(user, upload.fields.active_files, conversationContext, store);
       let reply;
       let userTurn = null;
       try {
@@ -4223,42 +4285,64 @@ export function mountStudentApiRoutes(app) {
         if (memoryReply) {
           reply = memoryReply;
         } else {
-          const store = await storeForRequest();
           const orchestrated = voiceOrchestratorEnabled()
             ? await orchestratedVoiceTurn(transcript, user, language, activeFiles, store, conversationContext)
             : null;
           if (orchestrated?.text) {
-            reply = avaReply(orchestrated.text, orchestrated.tools_used, {
-              citations: orchestrated.citations || [],
-              learning: orchestrated.learning || null,
-              quiz_session: orchestrated.quiz_session || null,
-              workflow: orchestrated.workflow || null,
-              ai_available: true,
-            });
+            reply = await finalizeAvaStudyReply(
+              avaReply(orchestrated.text, orchestrated.tools_used, {
+                citations: orchestrated.citations || [],
+                learning: orchestrated.learning || null,
+                quiz_session: orchestrated.quiz_session || null,
+                workflow: orchestrated.workflow || null,
+                ai_available: true,
+              }),
+              transcript,
+              "voice",
+            );
           } else {
             const llm = await llmReply(transcript, user, language, activeFiles, conversationContext);
-            reply = llm
-              ? avaReply(llm, activeFiles.length ? ["voice", "llm", "lecture"] : ["voice", "llm"], { ai_available: true })
-              : resolveAvaAssistantReply(transcript, user, sessionId);
+            reply = await finalizeAvaStudyReply(
+              llm
+                ? avaReply(llm, activeFiles.length ? ["voice", "llm", "lecture"] : ["voice", "llm"], { ai_available: true })
+                : resolveAvaAssistantReply(transcript, user, sessionId),
+              transcript,
+              "voice",
+            );
           }
         }
       } catch (err) {
-        console.error("assistant voice chat failed", err.message);
+        console.error("assistant voice chat failed", sanitizeLogMessage(err.message));
         reply = resolveAvaAssistantReply(transcript, user, sessionId);
       }
       reply.tools_used = Array.from(new Set([...(reply.tools_used || []), "voice", "whisper", ...(activeFiles.length ? ["lecture"] : [])]));
       reply.transcript = transcript;
       reply.session_id = sessionId;
-      await appendAvaMessage(user.user_id, sessionId, "assistant", reply.text, { channel: "voice", tools_used: reply.tools_used });
+      await appendAvaMessage(user.user_id, sessionId, "assistant", reply.text, avaAssistantMetadata("voice", reply));
       await maybeExtractAvaMemory(user, transcript, activeFiles, userTurn?.id);
       scheduleAvaDigests(user, sessionId, conversationContext, { previousSessionId });
       return res.json(reply);
     } catch (err) {
-      console.error("assistant voice failed", err.message);
-      return res.status(err.statusCode || 502).json({
-        detail: "Voice could not be processed right now. Try typing your question or try again in a moment.",
-      });
+      console.error("assistant voice failed", sanitizeLogMessage(err.message));
+      const status = Number(err.statusCode) >= 400 && Number(err.statusCode) < 600 ? Number(err.statusCode) : 502;
+      const detail =
+        err.message && status !== 502
+          ? err.message
+          : /OPENAI_API_KEY/i.test(String(err.message || ""))
+            ? err.message
+            : "Voice could not be processed right now. Speak so live captions appear under the mic, type your question, or set a valid OPENAI_API_KEY in the repo .env and restart npm run api.";
+      return res.status(status).json({ detail });
     }
+  });
+
+  app.get("/api/student/assistant/photos/:photoId", (req, res) => {
+    const user = requireLocalStudent(req, res);
+    if (!user) return;
+    const photo = readAvaPhoto(user.user_id, req.params.photoId);
+    if (!photo) return res.status(404).json({ detail: "Study image not found." });
+    res.setHeader("Content-Type", photo.mediaType);
+    res.setHeader("Cache-Control", "private, max-age=3600");
+    return res.send(photo.data);
   });
 
   app.post("/api/student/assistant/photo", async (req, res) => {
@@ -4266,18 +4350,42 @@ export function mountStudentApiRoutes(app) {
     if (!user) return;
     try {
       const upload = await readMultipartUpload(req);
-      const question = String(upload.fields.message || "What findings are in this photo?").trim();
+      const question = String(upload.fields.message || "What is shown in this study image?").trim();
       const sessionId = normalizeAvaSessionId(upload.fields.session_id);
-      await appendAvaMessage(user.user_id, sessionId, "user", `${question} (photo)`, { channel: "photo" });
-      const reply = avaReply(
-        "Photo reading isn’t enabled on this Render demo yet. Describe the finding in text and I’ll help you study it.",
-        ["camera"],
-        { session_id: sessionId },
+      const kind = validateAvaPhoto(upload.file);
+      const saved = saveAvaPhoto(user.user_id, upload.file, kind);
+      const photoImage = {
+        url: saved.url,
+        title: "Uploaded study image",
+        source_url: null,
+        kind: "upload",
+      };
+      await appendAvaMessage(user.user_id, sessionId, "user", `${question} (photo)`, {
+        channel: "photo",
+        images: [photoImage],
+      });
+      const answer = await answerAvaPhoto({
+        question,
+        imageBytes: upload.file.data,
+        mediaType: kind.mediaType,
+        systemPrompt: avaSystemPrompt(user, { channel: "chat" }),
+      });
+      const reply = await finalizeAvaStudyReply(
+        avaReply(answer, ["camera", "vision"], {
+          session_id: sessionId,
+          ai_available: true,
+          images: [photoImage],
+        }),
+        question,
+        "chat",
       );
-      await appendAvaMessage(user.user_id, sessionId, "assistant", reply.text, { channel: "photo", tools_used: reply.tools_used });
+      await appendAvaMessage(user.user_id, sessionId, "assistant", reply.text, avaAssistantMetadata("photo", reply));
       return res.json(reply);
     } catch (err) {
-      return res.status(err.statusCode || 500).json({ detail: err.message || "Photo request failed." });
+      const status = err.statusCode || 500;
+      const detail =
+        status >= 500 ? "AVA could not read that study image just now." : err.message || "Photo request failed.";
+      return res.status(status).json({ detail });
     }
   });
 
@@ -4330,6 +4438,10 @@ export function mountStudentApiRoutes(app) {
         openaiChat: chat,
         contentType: upload.file.contentType,
       });
+      const sampleText = String(processed.processed_text || processed.excerpt || "").trim();
+      if (sampleText && isNonMedicalStudyMaterial(sampleText)) {
+        return res.status(400).json({ detail: NON_MEDICAL_UPLOAD });
+      }
       const note = {
         id: crypto.randomUUID(),
         user_id: user.user_id,

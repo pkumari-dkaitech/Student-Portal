@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Archive, ArchiveRestore, Camera, Check, ChevronDown, Ellipsis, FileUp, Loader2, MessageSquare, Mic, MoreVertical, PanelLeft, PanelRight, Pencil, Pin, Plus, Share2, Square, Trash2, X } from "lucide-react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 // Plus = attach; FileUp kept for upload affordance inside the attach menu.
 import { getCurrentUser } from "../../../api/auth";
+import { API_BASE_URL } from "../../../api/client";
 import { useOptionalTheme } from "../../../contexts/ThemeContext";
 import {
   sendStudentAva,
@@ -12,6 +15,8 @@ import {
   speakStudentAva,
   uploadLectureNotes,
   type LectureNoteSummary,
+  type StudentAvaCitation,
+  type StudentAvaImage,
   type StudentAvaQuizSession,
   type StudentAvaReply,
 } from "../../../api/student";
@@ -44,6 +49,8 @@ import {
   writeAvaPanelSide,
   writeAvaStore,
   type AvaChatSession,
+  type AvaCitation,
+  type AvaImage,
   type AvaPanelSide,
   type AvaPending,
   type AvaTurn,
@@ -72,8 +79,11 @@ function errorText(err: unknown): string {
 
 function mediaError(error: unknown): string {
   const detail = (error as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-  if (typeof detail === "string" && /invalid file format/i.test(detail)) {
-    return "That recording could not be read. Speak for at least 2–3 seconds, then tap stop. If it keeps failing, try Chrome or Safari and allow microphone access.";
+  if (typeof detail === "string" && detail.trim()) {
+    if (/invalid file format/i.test(detail)) {
+      return "That recording could not be read. Speak for at least 2–3 seconds, then tap stop. If it keeps failing, try Chrome or Safari and allow microphone access.";
+    }
+    return detail;
   }
   const name = (error as Error)?.name || "";
   if (
@@ -123,15 +133,98 @@ function lectureSummary(note: LectureNoteSummary): string {
   return `${note.title} — ${count} topic${count === 1 ? "" : "s"} from ${note.filename}. Say “quiz me” or “my notes”.`;
 }
 
-function citedReply(reply: StudentAvaReply): string {
-  const links = (reply.citations || [])
-    .filter((source) => source.url)
-    .slice(0, 2)
-    .map((source) => String(source.url).trim())
-    .filter(Boolean);
-  if (!links.length) return reply.text;
-  const label = links.length === 1 ? "Top source" : "Top sources";
-  return `${reply.text}\n\n${label}: ${links.join(" · ")}`;
+function mediaUrl(url: string): string {
+  if (!url.startsWith("/")) return url;
+  return `${API_BASE_URL}${url}`;
+}
+
+function spokenAvaText(text: string): string {
+  return String(text || "")
+    .replace(/\n{0,2}(?:#{1,6}\s*)?(?:references|sources|citations|top sources?)\s*:?\s*\n[\s\S]*$/i, "")
+    .replace(/\n{0,2}(?:top sources?|sources?|references?)\s*:\s*[^\n]+/gi, "")
+    .replace(/https?:\/\/\S+/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function turnMedia(message: {
+  metadata?: { citations?: StudentAvaCitation[]; images?: StudentAvaImage[] };
+  citations?: StudentAvaCitation[];
+  images?: StudentAvaImage[];
+}): Pick<AvaTurn, "citations" | "images"> {
+  return {
+    citations: message.metadata?.citations || message.citations,
+    images: message.metadata?.images || message.images,
+  };
+}
+
+function AvaAnswerBody({ content }: { content: string }) {
+  return (
+    <div className="min-w-0 break-words text-sm leading-6 text-[var(--sp-ink)] [&_ol]:mb-2 [&_p]:mb-2 [&_ul]:mb-2 [&>*:last-child]:mb-0">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          h1: ({ children }: { children?: React.ReactNode }) => <h3 className="mb-2 mt-1 text-base font-semibold">{children}</h3>,
+          h2: ({ children }: { children?: React.ReactNode }) => <h3 className="mb-2 mt-3 text-base font-semibold">{children}</h3>,
+          h3: ({ children }: { children?: React.ReactNode }) => <h4 className="mb-1.5 mt-3 text-sm font-semibold">{children}</h4>,
+          p: ({ children }: { children?: React.ReactNode }) => <p className="mb-2">{children}</p>,
+          ul: ({ children }: { children?: React.ReactNode }) => <ul className="mb-2 list-disc space-y-1 pl-5">{children}</ul>,
+          ol: ({ children }: { children?: React.ReactNode }) => <ol className="mb-2 list-decimal space-y-1 pl-5">{children}</ol>,
+          li: ({ children }: { children?: React.ReactNode }) => <li className="min-w-0 break-words">{children}</li>,
+          strong: ({ children }: { children?: React.ReactNode }) => <strong className="font-semibold">{children}</strong>,
+          a: ({ href, children }: { href?: string; children?: React.ReactNode }) => (
+            <a href={href} target="_blank" rel="noreferrer" className="break-words underline">
+              {children}
+            </a>
+          ),
+        }}
+      >
+        {content}
+      </ReactMarkdown>
+    </div>
+  );
+}
+
+function AvaTurnMedia({ images, citations }: { images?: AvaImage[]; citations?: AvaCitation[] }) {
+  const visibleImages = (images || []).filter((image) => image.url);
+  const visibleCitations = (citations || []).filter((source) => source.title || source.url);
+  if (!visibleImages.length && !visibleCitations.length) return null;
+  return (
+    <div className="mt-3 space-y-3">
+      {visibleImages.map((image) => (
+        <figure key={`${image.url}-${image.title}`} className="overflow-hidden rounded-xl border border-[var(--sp-line)] bg-[var(--sp-surface)]">
+          <img src={mediaUrl(image.url)} alt={image.title || "Medical study image"} className="max-h-72 w-full object-contain" />
+          <figcaption className="px-3 py-2 text-xs text-[var(--sp-ink-soft)]">
+            {image.source_url ? (
+              <a href={image.source_url} target="_blank" rel="noreferrer" className="underline">
+                {image.title || "Study image"}
+              </a>
+            ) : (
+              image.title || "Study image"
+            )}
+          </figcaption>
+        </figure>
+      ))}
+      {visibleCitations.length > 0 && (
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-[var(--sp-ink-soft)]">References</p>
+          <ol className="mt-1 list-decimal space-y-1 pl-5 text-xs text-[var(--sp-ink-soft)]">
+            {visibleCitations.map((source, index) => (
+              <li key={`${source.url || source.title}-${index}`}>
+                {source.url ? (
+                  <a href={source.url} target="_blank" rel="noreferrer" className="underline">
+                    {source.title || source.url}
+                  </a>
+                ) : (
+                  source.title
+                )}
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+    </div>
+  );
 }
 
 const StudentAva: React.FC = () => {
@@ -185,11 +278,16 @@ const StudentAva: React.FC = () => {
   const liveCaptionRef = useRef("");
   const [liveCaption, setLiveCaption] = useState("");
 
-  const push = (role: AvaTurn["role"], content: string) => {
+  const push = (role: AvaTurn["role"], content: string, extras: Pick<AvaTurn, "citations" | "images"> = {}) => {
     const id = `${Date.now()}-${role}-${Math.random().toString(16).slice(2)}`;
     const safe = role === "assistant" ? sanitizeChatDisplayText(content) : content;
-    setTurns((current) => [...current, { id, role, content: safe }]);
+    setTurns((current) => [...current, { id, role, content: safe, ...extras }]);
     return id;
+  };
+
+  const pushAssistantReply = (reply: StudentAvaReply, prefix?: string) => {
+    const text = prefix ? `${prefix}\n\n${reply.text}` : reply.text;
+    return push("assistant", text, { citations: reply.citations, images: reply.images });
   };
 
   const patchTurn = (turnId: string, content: string) => {
@@ -281,7 +379,12 @@ const StudentAva: React.FC = () => {
             pinned: local?.pinned,
             archived: local?.archived,
             updatedAt: row.updated_at,
-            turns: row.messages.map((message) => ({ id: message.id, role: message.role, content: message.content })),
+            turns: row.messages.map((message) => ({
+              id: message.id,
+              role: message.role,
+              content: message.content,
+              ...turnMedia(message),
+            })),
           });
         }
         writeAvaStore(ownerId, { sessions: merged, activeId });
@@ -475,9 +578,9 @@ const StudentAva: React.FC = () => {
             true,
             takeHandoffSessionId(),
           );
-          const messageId = push("assistant", `${sheet}\n\n${citedReply(reply)}`);
+          const messageId = pushAssistantReply(reply, sheet);
           setPending(reply.pending_confirmation);
-          finishSpokenTurn(messageId, reply.text);
+          finishSpokenTurn(messageId, spokenAvaText(reply.text));
         } else {
           const messageId = push("assistant", sheet);
           finishSpokenTurn(messageId, lectureSummary(note));
@@ -495,10 +598,10 @@ const StudentAva: React.FC = () => {
         true,
         takeHandoffSessionId(),
       );
-      const messageId = push("assistant", citedReply(reply));
+      const messageId = pushAssistantReply(reply);
       setPending(reply.pending_confirmation);
       setLiveQuiz(reply.quiz_session ?? null);
-      finishSpokenTurn(messageId, reply.text);
+      finishSpokenTurn(messageId, spokenAvaText(reply.text));
     } catch (err) {
       voice.dismissLive();
       setError(errorText(err));
@@ -508,8 +611,17 @@ const StudentAva: React.FC = () => {
     }
   };
 
+  const clearPendingVoiceTurns = () => {
+    const pendingId = pendingVoiceUserId.current;
+    pendingVoiceUserId.current = null;
+    setTurns((current) =>
+      current.filter((turn) => turn.id !== pendingId && turn.content !== "Transcribing your voice…"),
+    );
+  };
+
   const sendClip = async (audio: Blob) => {
     const file = pendingFile;
+    const captionFallback = liveCaptionRef.current.trim();
     beginSpokenTurn();
     setBusy(true);
     setError(null);
@@ -527,16 +639,31 @@ const StudentAva: React.FC = () => {
         uploadedNames.current = [...uploadedNames.current, `note:${note.id}`, note.filename || file.name].slice(-8);
         sheet = note.assistant_text?.trim() || lectureSheet(note);
       }
-      const reply = await sendStudentAvaVoice(
-        audio,
-        language,
-        uploadedNames.current,
-        activeId,
-        true,
-        takeHandoffSessionId(),
-      );
+      let reply: StudentAvaReply;
+      try {
+        reply = await sendStudentAvaVoice(
+          audio,
+          language,
+          uploadedNames.current,
+          activeId,
+          true,
+          takeHandoffSessionId(),
+          captionFallback,
+        );
+      } catch (voiceErr) {
+        if (!captionFallback) throw voiceErr;
+        reply = await sendStudentAva(
+          captionFallback,
+          undefined,
+          uploadedNames.current,
+          language,
+          activeId,
+          true,
+          takeHandoffSessionId(),
+        );
+        reply = { ...reply, transcript: captionFallback };
+      }
       const spoken = reply.transcript?.trim() || "";
-      const captionFallback = liveCaptionRef.current.trim();
       const spokenPart = spoken || captionFallback;
       const userText =
         [file ? `Uploaded ${file.name}` : "", spokenPart].filter(Boolean).join("\n") ||
@@ -547,18 +674,15 @@ const StudentAva: React.FC = () => {
       } else {
         push("user", userText);
       }
+      setTurns((current) => current.filter((turn) => turn.content !== "Transcribing your voice…"));
       resetLiveCaption();
-      const assistantText = sheet ? `${sheet}\n\n${citedReply(reply)}` : citedReply(reply);
-      const messageId = push("assistant", assistantText);
+      const messageId = pushAssistantReply(reply, sheet || undefined);
       setPending(reply.pending_confirmation);
       setLiveQuiz(reply.quiz_session ?? null);
-      finishSpokenTurn(messageId, reply.text);
+      finishSpokenTurn(messageId, spokenAvaText(reply.text));
     } catch (err) {
       voice.dismissLive();
-      if (pendingVoiceUserId.current) {
-        setTurns((current) => current.filter((turn) => turn.id !== pendingVoiceUserId.current));
-        pendingVoiceUserId.current = null;
-      }
+      clearPendingVoiceTurns();
       resetLiveCaption();
       setError(mediaError(err));
       if (file) setPendingFile(file);
@@ -570,9 +694,13 @@ const StudentAva: React.FC = () => {
 
   const finish = (sendClipNow: boolean) => {
     const live = recorder.current;
+    if (sendClipNow) setBusy(true);
     if (!live || live.state === "inactive") {
       stopTracks();
-      if (sendClipNow) setError("No audio was captured. Press the microphone, speak, then press the square to send.");
+      if (sendClipNow) {
+        setBusy(false);
+        setError("No audio was captured. Press the microphone, speak, then press the square to send.");
+      }
       return;
     }
     live.onstop = () => {
@@ -586,6 +714,7 @@ const StudentAva: React.FC = () => {
       }
       if (blob.size < 1024) {
         resetLiveCaption();
+        setBusy(false);
         setError("No audio was captured. Press the microphone, speak for a few seconds, then press the square to send.");
         return;
       }
@@ -620,14 +749,17 @@ const StudentAva: React.FC = () => {
     beginSpokenTurn();
     setBusy(true);
     setError(null);
-    const question = draft.trim() || "What findings are in this photo?";
-    push("user", `${question} (photo)`);
+    const question = draft.trim() || "What is shown in this study image?";
+    const previewUrl = URL.createObjectURL(photo);
+    push("user", `${question} (photo)`, {
+      images: [{ url: previewUrl, title: "Uploaded study image", kind: "upload" }],
+    });
     setDraft("");
     try {
       const reply = await sendStudentAvaPhoto(photo, question, activeId);
-      const messageId = push("assistant", citedReply(reply));
+      const messageId = pushAssistantReply(reply);
       setPending(reply.pending_confirmation);
-      finishSpokenTurn(messageId, reply.text);
+      finishSpokenTurn(messageId, spokenAvaText(reply.text));
     } catch (err) {
       voice.dismissLive();
       setError(errorText(err));
@@ -874,7 +1006,8 @@ const StudentAva: React.FC = () => {
                 key={turn.id}
                 className="max-w-full rounded-2xl bg-[var(--sp-bg)] px-3.5 py-2.5 text-sm leading-6 text-[var(--sp-ink)] sm:max-w-[40rem]"
               >
-                <p className="break-words whitespace-pre-wrap">{turn.content}</p>
+                <AvaAnswerBody content={turn.content} />
+                <AvaTurnMedia images={turn.images} citations={turn.citations} />
                 <div className="mt-2 flex justify-end">
                   <MessagePlaybackButton
                     active={voice.activeMessageId === turn.id}
@@ -884,18 +1017,19 @@ const StudentAva: React.FC = () => {
                         voice.toggleLiveSpeaker();
                         return;
                       }
-                      void voice.toggleMessagePlayback(turn.id, voice.urlFor(turn.id), turn.content);
+                      void voice.toggleMessagePlayback(turn.id, voice.urlFor(turn.id), spokenAvaText(turn.content));
                     }}
                   />
                 </div>
               </div>
             ) : (
-              <p
+              <div
                 key={turn.id}
-                className="ml-auto max-w-full break-words whitespace-pre-wrap rounded-2xl bg-[var(--sp-action)] px-3.5 py-2.5 text-sm leading-6 text-[var(--sp-action-ink)] sm:max-w-[40rem]"
+                className="ml-auto max-w-full rounded-2xl bg-[var(--sp-action)] px-3.5 py-2.5 text-sm leading-6 text-[var(--sp-action-ink)] sm:max-w-[40rem]"
               >
-                {turn.content}
-              </p>
+                <p className="break-words whitespace-pre-wrap">{turn.content}</p>
+                <AvaTurnMedia images={turn.images} />
+              </div>
             )
           ))}
         </div>

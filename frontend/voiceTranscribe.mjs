@@ -2,6 +2,7 @@
  * Ava voice transcription via OpenAI Whisper (same stack as the Python student assistant).
  * No native deps — uses fetch + FormData against the OpenAI Audio API.
  */
+import { sanitizeLogMessage } from "./logSanitize.mjs";
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const ALLOWED = new Set([".webm", ".mp3", ".wav", ".m4a", ".ogg", ".mp4"]);
@@ -57,10 +58,16 @@ function whisperErrorMessage(detail, status) {
     if (/invalid file format/i.test(msg)) {
       return "That recording could not be read. Speak for at least 2–3 seconds, then tap stop. If it keeps failing, try Chrome or Safari and allow microphone access.";
     }
-    if (msg) return msg.slice(0, 280);
-  } catch {
+    if (/incorrect api key provided/i.test(msg)) {
+      const err = new Error("Voice transcription is not available right now. Update OPENAI_API_KEY and restart the student API.");
+      err.statusCode = 503;
+      throw err;
+    }
+    if (msg) return sanitizeLogMessage(msg);
+  } catch (err) {
+    if (err?.statusCode) throw err;
   }
-  return raw.slice(0, 280) || `Voice transcription failed (HTTP ${status})`;
+  return sanitizeLogMessage(raw) || `Voice transcription failed (HTTP ${status})`;
 }
 
 /**

@@ -1,5 +1,6 @@
 /** Resolve lecture notes / analyser documents + session attachment context (AVA + voice). */
 import { looksLikeBinaryLeakInText } from "./avaContentGuard.mjs";
+import { isHealthcareLearningQuery } from "./ava/domainClassification.mjs";
 
 const UPLOAD_LINE = /^\s*Uploaded\s+(.+?)\s*$/im;
 const UPLOAD_PAREN = /\(Uploaded\s+([^)]+)\)/gi;
@@ -18,6 +19,19 @@ const LECTURE_STUDY_TOOLS =
 
 const GENERAL_CURRICULUM =
   /\bwhat\s+is\s+(?:the\s+)?[a-z][a-z\s-]{2,40}\??$|\bdefine\s+[a-z][a-z\s-]{2,40}\b|\bexplain\s+(?:cardiology|ecg|anatomy|physiology)\b/i;
+
+const NON_MEDICAL_TECH =
+  /\b(playwright|puppeteer|selenium|npm install|webpack|typescript|javascript|browser automation|webm|vp8|vp9|docker compose)\b/i;
+
+export const NON_MEDICAL_UPLOAD =
+  "This upload isn’t medical or healthcare study material. Upload lecture notes, a textbook page, or ask a medical question and I’ll help from there.";
+
+export function isNonMedicalStudyMaterial(text) {
+  const sample = String(text || "").slice(0, 4000);
+  if (!sample.trim()) return false;
+  if (isHealthcareLearningQuery(sample, sample)) return false;
+  return NON_MEDICAL_TECH.test(sample);
+}
 
 export function parseStudyRefs(rawList = []) {
   const names = new Set();
@@ -95,6 +109,15 @@ export function resolveSessionActiveFiles(clientFiles, conversationContext) {
   return mergeActiveFiles(clientFiles, activeStudyRefsFromTurns(conversationContext?.recentTurns || []));
 }
 
+/** Drop session attachment refs whose resolved text is clearly not medical study material. */
+export function filterMedicalActiveFiles(store, userId, activeFiles = []) {
+  return normalizeFileList(activeFiles).filter((token) => {
+    const material = resolveStudyMaterial(store, userId, [token]);
+    if (!material?.extractedText) return true;
+    return !isNonMedicalStudyMaterial(material.extractedText);
+  });
+}
+
 export function isDocumentScopedQuestion(utterance) {
   const q = String(utterance || "").trim();
   if (!q) return false;
@@ -108,8 +131,14 @@ export function hasActiveStudyUploads(activeFiles = []) {
 }
 
 /** True when answers must stay on uploaded file excerpts (not general tutor knowledge). */
-export function shouldBindToUploadedDocuments(utterance, activeFiles = []) {
+export function shouldBindToUploadedDocuments(utterance, activeFiles = [], store = null, userId = null) {
   if (!hasActiveStudyUploads(activeFiles)) return false;
+  if (store && userId) {
+    const material = resolveStudyMaterial(store, userId, activeFiles);
+    if (material?.extractedText && isNonMedicalStudyMaterial(material.extractedText)) {
+      return isDocumentScopedQuestion(utterance) || EXPLICIT_DOCUMENT_REF.test(String(utterance || ""));
+    }
+  }
   if (isDocumentScopedQuestion(utterance)) return true;
   if (EXPLICIT_DOCUMENT_REF.test(String(utterance || ""))) return true;
   const q = String(utterance || "").trim();

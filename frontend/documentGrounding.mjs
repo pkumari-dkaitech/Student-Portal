@@ -5,6 +5,7 @@
 import { looksLikeBinaryLeakInText } from "./avaContentGuard.mjs";
 import { pageLabelForChunk } from "./lecturePages.mjs";
 import { normalizeExtractedDocumentText, normalizeForQuoteMatch } from "./documentTextNormalize.mjs";
+import { isNonMedicalStudyMaterial, NON_MEDICAL_UPLOAD } from "./studyMaterial.mjs";
 
 const CHUNK_CHARS = 900;
 const CHUNK_OVERLAP = 140;
@@ -451,6 +452,7 @@ export async function answerFromSharedDocument({
       "Upload a PDF, DOCX, or text file — or upload audio/video so AVA can transcribe it first — then ask again."
     );
   }
+  if (isNonMedicalStudyMaterial(extractedText)) return NON_MEDICAL_UPLOAD;
 
   const { hits, abstain } = retrieveChunks(q, extractedText, { overview: parsed.overview });
   if (abstain || !hits.length) return ABSTAIN;

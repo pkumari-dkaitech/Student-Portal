@@ -1,4 +1,17 @@
-export type AvaTurn = { id: string; role: "assistant" | "user"; content: string };
+export type AvaCitation = { title: string; url: string | null };
+export type AvaImage = {
+  url: string;
+  title: string;
+  source_url?: string | null;
+  kind?: "teaching" | "upload";
+};
+export type AvaTurn = {
+  id: string;
+  role: "assistant" | "user";
+  content: string;
+  citations?: AvaCitation[];
+  images?: AvaImage[];
+};
 export type AvaPending = { summary: string; token: string } | null;
 
 export type AvaChatSession = {

@@ -8,7 +8,7 @@ import {
 } from "../medicalSearch.mjs";
 import { mergeNoticeAndBody } from "../ava/researchPresentation.mjs";
 import { drugFactsViaMcp, mcpToolsEnabled } from "../mcp/mcpClient.mjs";
-import { resolveStudyMaterial } from "../studyMaterial.mjs";
+import { isNonMedicalStudyMaterial, NON_MEDICAL_UPLOAD, resolveStudyMaterial } from "../studyMaterial.mjs";
 
 function pickStudyMaterial(store, userId, ctx) {
   if (ctx?.studyMaterial?.extractedText) return ctx.studyMaterial;
@@ -155,6 +155,9 @@ export function createVoiceAgents(deps) {
       const material = pickStudyMaterial(store, ctx.user.user_id, ctx);
       if (!material?.extractedText) {
         return { text: DOCUMENT_UNAVAILABLE, materialTitle: ctx.activeFiles?.[0] || "Uploaded study material", groundedMiss: true };
+      }
+      if (isNonMedicalStudyMaterial(material.extractedText)) {
+        return { text: NON_MEDICAL_UPLOAD, materialTitle: material.title || "Uploaded file", groundedMiss: true };
       }
       try {
         const result = await groundedAnswer({
