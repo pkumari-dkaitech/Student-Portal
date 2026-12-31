@@ -887,12 +887,21 @@ export type StudentAvaQuizSession = {
   options: string[];
 };
 
+export type StudentAvaCitation = { title: string; url: string | null };
+export type StudentAvaImage = {
+  url: string;
+  title: string;
+  source_url?: string | null;
+  kind?: "teaching" | "upload";
+};
+
 export type StudentAvaReply = {
   text: string;
   tools_used: string[];
   pending_confirmation: { summary: string; token: string } | null;
   transcript?: string;
-  citations?: Array<{ title: string; url: string | null }>;
+  citations?: StudentAvaCitation[];
+  images?: StudentAvaImage[];
   learning?: { weak_topics: string[] } | null;
   quiz_session?: StudentAvaQuizSession | null;
   workflow?: string | null;
@@ -903,7 +912,15 @@ export type StudentAvaServerSession = {
   id: string;
   title: string;
   updated_at: string;
-  messages: Array<{ id: string; role: "user" | "assistant"; content: string; created_at?: string }>;
+  messages: Array<{
+    id: string;
+    role: "user" | "assistant";
+    content: string;
+    created_at?: string;
+    metadata?: { citations?: StudentAvaCitation[]; images?: StudentAvaImage[] };
+    citations?: StudentAvaCitation[];
+    images?: StudentAvaImage[];
+  }>;
 };
 
 export async function fetchStudentAvaSessions(): Promise<StudentAvaServerSession[]> {
@@ -1007,6 +1024,7 @@ export async function sendStudentAvaVoice(
   sessionId?: string,
   preserveMemory = true,
   previousSessionId?: string,
+  caption?: string,
 ): Promise<StudentAvaReply> {
   const body = new FormData();
   const { filename, contentType } = audioUploadFromBlob(audio);
@@ -1016,6 +1034,7 @@ export async function sendStudentAvaVoice(
   if (sessionId) body.append("session_id", sessionId);
   if (previousSessionId) body.append("previous_session_id", previousSessionId);
   body.append("preserve_memory", String(preserveMemory));
+  if (caption?.trim()) body.append("caption", caption.trim());
   const response = await apiClient.post<StudentAvaReply>("/api/student/assistant/voice", body, { timeout: 120000 });
   return response.data;
 }

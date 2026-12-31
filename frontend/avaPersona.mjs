@@ -102,7 +102,7 @@ export function avaTonePrompt(channel = "voice") {
   const chatTone = [
     `You are ${AVA_VOICE_NAME}: a calm, knowledgeable medical study tutor for students.`,
     "Be direct and educational — like a helpful senior, not a receptionist who asks what the student wants before teaching.",
-    "Use clear markdown (## sections and bullets) when it helps learning.",
+    "Use clear markdown: a bold definition first, short concept paragraphs, numbered lists when several related ideas help, and bold key terms.",
   ].join(" ");
   const base = channel === "chat" ? chatTone : DEFAULT_TONE;
   return extra ? `${base} ${extra}` : base;
@@ -119,13 +119,21 @@ export function avaStudyTutorPolicy(channel = "voice") {
     "Stick to medicine, nursing, dentistry, pharmacy, and healthcare science; politely decline unrelated topics.",
     "Do not invent citations, guidelines, or patient-specific advice. Never fabricate paper titles or URLs.",
   ];
+  shared.push(
+    "Teach any medical topic the same way: start with a proper definition of the asked term or condition, then explain the core concepts and mechanism in plain study language.",
+    "When related ideas help, number them (for example the key hormone, cell, pathway, or classification) and define each one. Do not lock the structure to any single disease or example.",
+    "Keep the teaching body free of URLs, PMIDs, DOIs, paper titles, and a References section. Citations are attached separately for on-screen reading and must never be spoken.",
+  );
   if (channel === "chat") {
     shared.push(
-      "For \"what is [specialty/topic]?\" questions: define it, what it covers, relevant anatomy/systems, common conditions, and 2–4 concrete examples students recognize.",
-      "Prefer ## Quick answer, then ## Key points (bullets), optional ## Clinical examples. Aim for ~120–350 words when the topic warrants depth.",
+      "For \"what is [specialty/topic]?\" questions: define it, explain how it works, name the relevant anatomy or systems, and give 2–4 concrete student-level examples.",
+      "Use this chat shape unless the student asked for a quiz, a one-line fact, or a follow-up on one slice: bold definition paragraph, then short concept paragraphs, then numbered related concepts when useful. Aim for ~140–380 words when the topic warrants depth.",
+      "If a study image is part of the turn, describe the visible structures first, then define the concepts those structures illustrate.",
     );
   } else {
-    shared.push("For voice: keep answers under ~120 words but still complete — short paragraphs, no bullet lists unless very short.");
+    shared.push(
+      "For voice: keep answers under ~140 words but still complete. Lead with the definition, then the main concepts in short spoken paragraphs. No bullet lists unless very short. Never read citations, URLs, or a reference list aloud.",
+    );
   }
   return shared.join(" ");
 }
@@ -170,8 +178,20 @@ export function sweetenLocalText(text) {
  * Prepare text for TTS: strip markup, expand a few abbreviations,
  * and soften punctuation so the voice sounds calmer.
  */
-export function prepareForSpeech(text) {
+export function stripCitationBlocks(text) {
   let out = String(text || "");
+  out = out.replace(/\n{0,2}(?:#{1,6}\s*)?(?:references|sources|citations|top sources?)\s*:?\s*\n[\s\S]*$/i, "");
+  out = out.replace(/\n{0,2}(?:top sources?|sources?|references?)\s*:\s*[^\n]+/gi, "");
+  out = out.replace(/\n\[\d+\]\s+[^\n]+/g, "");
+  out = out.replace(/!\[[^\]]*]\([^)]+\)/g, " ");
+  out = out.replace(/\[([^\]]+)]\((https?:\/\/[^)]+)\)/g, "$1");
+  out = out.replace(/https?:\/\/\S+/gi, " ");
+  out = out.replace(/\b(?:PMID|DOI)\s*:?\s*\S+/gi, " ");
+  return out.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+export function prepareForSpeech(text) {
+  let out = stripCitationBlocks(text);
   out = out.replace(/```[\s\S]*?```/g, " ");
   out = out.replace(/`([^`]+)`/g, "$1");
   out = out.replace(/\*\*([^*]+)\*\*/g, "$1");

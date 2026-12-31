@@ -337,7 +337,7 @@ function publicSource(source) {
   };
 }
 
-export const TOP_CITATION_LINKS = 2;
+export const TOP_CITATION_LINKS = 4;
 
 /** Citations for the client UI — keep the answer body free of paper lists and PMIDs. */
 export function topPublicCitations(sources, limit = TOP_CITATION_LINKS) {

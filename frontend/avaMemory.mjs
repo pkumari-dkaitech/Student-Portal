@@ -220,7 +220,7 @@ export async function listAvaSessions(studentId, limit = 50) {
     const result = await portalDbQuery(
       `SELECT s.id, s.title, s.summary, s.preserve_memory, s.created_at, s.updated_at,
               COALESCE(json_agg(json_build_object(
-                'id', m.id, 'role', m.role, 'content', m.content, 'created_at', m.created_at
+                'id', m.id, 'role', m.role, 'content', m.content, 'created_at', m.created_at, 'metadata', m.metadata
               ) ORDER BY m.sequence) FILTER (WHERE m.id IS NOT NULL), '[]'::json) AS messages
        FROM ava_sessions s LEFT JOIN ava_messages m ON m.session_id=s.id
        WHERE s.student_id=$1 AND s.archived_at IS NULL
@@ -248,7 +248,7 @@ export async function getAvaSession(studentId, sessionId) {
     );
     if (!session?.rows[0]) return null;
     const messages = await portalDbQuery(
-      `SELECT id, role, content, created_at, sequence FROM ava_messages
+      `SELECT id, role, content, created_at, sequence, metadata FROM ava_messages
        WHERE session_id=$1 ORDER BY sequence ASC`,
       [sid],
     );
