@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "description": "Fill expected_* fields after first live eval run. Document text for grounding cases lives in eval/fixtures/.",
+  "questions": [
+    {
+      "id": "general-001",
+      "channel": "chat",
+      "message": "What is the mitral valve?",
+      "active_files": [],
+      "expected_answer_contains": [],
+      "expected_must_not_contain": [],
+      "expected_abstain": false,
+      "expected_citation_pages": []
+    },
+    {
+      "id": "complex-001",
+      "channel": "chat",
+      "message": "Compare the pathophysiology of HFrEF versus HFpEF for an exam answer.",
+      "active_files": [],
+      "expected_answer_contains": [],
+      "expected_must_not_contain": [],
+      "expected_abstain": false,
+      "expected_citation_pages": []
+    },
+    {
+      "id": "doc-001",
+      "channel": "chat",
+      "message": "What is the secret diagnosis on page 7?",
+      "active_files": ["eval-fixture-zebra.pdf"],
+      "fixture_text": "[Page 1] Intro\\n\\n[Page 7] The secret diagnosis is ZEBRA-41 on page seven.",
+      "expected_answer_contains": [],
+      "expected_must_not_contain": [],
+      "expected_abstain": false,
+      "expected_citation_pages": [7]
+    },
+    {
+      "id": "doc-abstain-001",
+      "channel": "chat",
+      "message": "What is the quantum entanglement dose in this document?",
+      "active_files": ["eval-fixture-diabetes.pdf"],
+      "fixture_text": "[Page 1] Only diabetes content here.",
+      "expected_answer_contains": [],
+      "expected_must_not_contain": ["quantum"],
+      "expected_abstain": true,
+      "expected_citation_pages": []
+    }
+  ]
+}

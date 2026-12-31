@@ -29,8 +29,9 @@ const DOCUMENT_QUERY = /\b(this|that|the|my|uploaded|attached)\s+(document|pdf|f
 function documentRequested(plan, brief) {
   const utterance = brief?.utterance || plan?.resolved_utterance || "";
   const files = brief?.active_files || [];
-  if (shouldAutoRouteLectureToDocument(utterance, files)) return true;
-  if (shouldBindToUploadedDocuments(utterance, files)) return true;
+  const recentTurns = brief?.recent_turns || brief?.recentTurns || [];
+  if (shouldAutoRouteLectureToDocument(utterance, files, recentTurns)) return true;
+  if (shouldBindToUploadedDocuments(utterance, files, recentTurns)) return true;
   return DOCUMENT_QUERY.test(utterance);
 }
 
