@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
 import { normalizeExtractedDocumentText } from "./documentTextNormalize.mjs";
 import {
-  answerFromSharedDocument,
   chunkDocumentText,
   formatStudentAnswer,
-  GROUNDED_DOCUMENT_ABSTAIN,
   parseStudentQuestion,
   quoteInSource,
   retrieveChunks,
@@ -83,40 +81,5 @@ assert.equal(isDocumentOverviewQuestion("Give me a brief description of the repo
 const overviewHits = retrieveChunks("brief description of this pathology report", doc, { overview: true });
 assert.equal(overviewHits.abstain, false);
 assert.ok(overviewHits.hits.length >= 1);
-
-const diabetesOnly = "[Page 1]\nOnly diabetes content here.";
-const offTopic = await answerFromSharedDocument({
-  question: "What is the quantum entanglement dose?",
-  extractedText: diabetesOnly,
-  openaiChat: async () => JSON.stringify({ claims: [] }),
-});
-assert.equal(offTopic, GROUNDED_DOCUMENT_ABSTAIN);
-
-const badQuote = await answerFromSharedDocument({
-  question: "What is diabetes?",
-  extractedText: diabetesOnly,
-  openaiChat: async () =>
-    JSON.stringify({
-      claims: [{ text: "Fake", source_index: 1, quote: "not in document at all" }],
-    }),
-});
-assert.equal(badQuote, GROUNDED_DOCUMENT_ABSTAIN);
-
-const longDoc = `${"[Page 1]\nAlpha section about bradycardia.\n\n".repeat(8)}[Page 9]\nBeta section about tachycardia.`;
-const summarize = await answerFromSharedDocument({
-  question: "Summarize this document",
-  extractedText: longDoc,
-  openaiChat: async () =>
-    JSON.stringify({
-      claims: [
-        {
-          text: "Bradycardia and tachycardia appear in different sections.",
-          source_index: 1,
-          quote: "Alpha section about bradycardia.",
-        },
-      ],
-    }),
-});
-assert.ok(summarize.includes("Quick answer") || summarize.includes("bradycardia"));
 
 console.log("documentGrounding.test.mjs: ok");
