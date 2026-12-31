@@ -169,8 +169,6 @@ export function retrieveChunks(question, extractedText, { topK = TOP_K, overview
     .sort((left, right) => right.score - left.score);
   const best = scored[0]?.score ?? 0;
   if (best < MIN_BEST_SCORE) {
-    const fallback = spreadOverviewChunks(chunks, Math.min(3, topK));
-    if (fallback.length) return { hits: fallback, abstain: false, reason: "low_relevance_spread" };
     return { hits: [], abstain: true, reason: "low_relevance" };
   }
   const hits = scored.filter((row) => row.score >= MIN_HIT_SCORE).slice(0, topK);
@@ -441,6 +439,7 @@ export async function answerFromSharedDocument({
   extractedText,
   openaiChat,
   temperature = 0,
+  onRetrievalTrace,
 }) {
   const parsed = parseStudentQuestion(question);
   const q = parsed.question;
@@ -452,7 +451,17 @@ export async function answerFromSharedDocument({
     );
   }
 
-  const { hits, abstain } = retrieveChunks(q, extractedText, { overview: parsed.overview });
+  const retrieval = retrieveChunks(q, extractedText, { overview: parsed.overview });
+  const { hits, abstain, reason: abstainReason } = retrieval;
+  if (typeof onRetrievalTrace === "function") {
+    onRetrievalTrace({
+      abstain: abstain || !hits.length,
+      abstain_reason: abstain ? abstainReason || "no_hits" : null,
+      scores: (hits || []).map((h) => Number(h.score?.toFixed?.(3) ?? h.score ?? 0)),
+      pages: (hits || []).map((h) => h.page ?? null).filter((p) => p != null),
+      chunk_indices: (hits || []).map((h) => h.index),
+    });
+  }
   if (abstain || !hits.length) return ABSTAIN;
 
   const sourcesBlock = hits
@@ -465,7 +474,9 @@ export async function answerFromSharedDocument({
   const claimSystem = parsed.simple ? CLAIM_SYSTEM_SIMPLE : CLAIM_SYSTEM;
 
   let verified = [];
+  let llmAttempted = false;
   if (openaiChat) {
+    llmAttempted = true;
     try {
       const raw = await openaiChat({
         system: claimSystem,
@@ -479,7 +490,7 @@ export async function answerFromSharedDocument({
     }
   }
 
-  if (!verified.length) {
+  if (!verified.length && !llmAttempted) {
     verified = verifyClaims(localClaimsFromHits(q, hits), hits);
   }
 

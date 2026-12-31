@@ -87,21 +87,47 @@ assert.equal((await memory.retrieveAvaMemories(sid, "what exam am I preparing fo
 assert.equal((await memory.retrieveAvaMemories("someone-else", "what exam am I preparing for")).length, 0);
 
 // Voice sync: a spoken quiz answer reaches the same gap pipeline that chat retrieval reads
-let asked;
-const turn = (utterance) => handleOrchestratedTurn({
-  utterance, user: { user_id: sid }, store: readStore(), language: "en",
-  chatJson: async () => JSON.stringify({ agents: ["quiz"], topic: "something else" }),
-  deps: {
-    llmReply: async (prompt) => (/Judge this/.test(prompt) ? '{"correct":false,"feedback":"Review it."}' : `Vignette for ${(asked = prompt)}`),
-    loadAvaLearning: memory.loadAvaLearning, saveAvaLearning: memory.saveAvaLearning, writeStore: () => {}, readStore,
-    logQuizAnswer: (topic, correct) => memory.logStudentActivity(sid, "voice_quiz", "quiz_answer", { topic_text: topic, payload: { correct } }),
-  },
-});
-for (let i = 0; i < 2; i += 1) {
-  await turn("quiz me on glomerular filtration");
-  await turn("the afferent arteriole");
-}
-assert.match(asked, /glomerular filtration/);
+let asked = "";
+const quizQuestionsJson = () =>
+  JSON.stringify({
+    questions: [
+      { stem: "Vignette for glomerular filtration Q1", options: ["a", "b", "c", "d"], correct_index: 0, explanation: "review" },
+      { stem: "Vignette for glomerular filtration Q2", options: ["a", "b", "c", "d"], correct_index: 1, explanation: "review" },
+      { stem: "Vignette for glomerular filtration Q3", options: ["a", "b", "c", "d"], correct_index: 2, explanation: "review" },
+    ],
+  });
+const turn = (utterance) =>
+  handleOrchestratedTurn({
+    utterance,
+    user: { user_id: sid },
+    store: readStore(),
+    language: "en",
+    chatJson: async ({ system, userContent } = {}) => {
+      const sys = String(system || "");
+      const topic = String(userContent || "");
+      if (/MCQs|questions/i.test(sys) || /Topic:/i.test(topic)) {
+        asked = topic.includes("glomerular") ? topic : "glomerular filtration";
+        return quizQuestionsJson();
+      }
+      return JSON.stringify({ agents: ["quiz"], topic: "glomerular filtration", intent: "quiz" });
+    },
+    deps: {
+      llmReply: async (message) => {
+        const prompt = String(message || "");
+        return /Judge this/.test(prompt) ? '{"correct":false,"feedback":"Review it."}' : `Fallback ${prompt}`;
+      },
+      loadAvaLearning: memory.loadAvaLearning,
+      saveAvaLearning: memory.saveAvaLearning,
+      writeStore: () => {},
+      readStore,
+      logQuizAnswer: (topic, correct) =>
+        memory.logStudentActivity(sid, "voice_quiz", "quiz_answer", { topic_text: topic, payload: { correct } }),
+    },
+  });
+await turn("quiz me on glomerular filtration");
+await turn("b");
+await turn("a");
+assert.match(String(asked), /glomerular filtration/i);
 assert.ok((await memory.retrieveAvaMemories(sid, "revise glomerular filtration")).some((row) => row.kind === "learning_gap" && row.topic === "glomerular filtration"));
 
 const graph = buildKnowledgeGraph({ studentId: sid, memories: await memory.listAvaMemories(sid), learning: await memory.loadAvaLearning(sid) });

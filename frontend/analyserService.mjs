@@ -12,6 +12,8 @@ import { extractDocumentText } from "./documentExtract.mjs";
 import { answerFromSharedDocument, parseStudentQuestion } from "./documentGrounding.mjs";
 import { normalizeExtractedDocumentText } from "./documentTextNormalize.mjs";
 import { transcribeClip } from "./voiceTranscribe.mjs";
+import { openAiHttp } from "./openaiHttp.mjs";
+import { avaTraceEnabled, logAvaTrace } from "./avaTrace.mjs";
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const MAX_EXCERPT = 20_000;
@@ -316,7 +318,7 @@ async function openaiChat({ system, userContent, temperature = 0.2, max_tokens =
   const base = (process.env.OPENAI_BASE_URL || process.env.LLM_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, "");
   const model = process.env.OPENAI_MODEL || process.env.LLM_MODEL || "gpt-4o-mini";
   if (!key) return null;
-  const response = await fetch(`${base}/chat/completions`, {
+  const response = await openAiHttp(`${base}/chat/completions`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${key}`,
@@ -340,7 +342,34 @@ async function openaiChat({ system, userContent, temperature = 0.2, max_tokens =
   return data?.choices?.[0]?.message?.content?.trim() || null;
 }
 
-export async function groundedAnswer({ kind, question, extractedText, imageBytes, mediaType }) {
+export async function groundedAnswer({
+  kind,
+  question,
+  extractedText,
+  imageBytes,
+  mediaType,
+  document_id = null,
+} = {}) {
+  const traceStart = Date.now();
+  let traceMeta = { pages: [], scores: [], abstain_reason: null };
+  const tracePath = kind === "image" ? "document.grounded.image" : "document.grounded";
+
+  const logGroundedTrace = () => {
+    if (!avaTraceEnabled()) return;
+    logAvaTrace({
+      path: tracePath,
+      session_id: null,
+      expanded_query_len: Buffer.byteLength(String(question || ""), "utf8"),
+      layers: { doc_excerpt: Buffer.byteLength(String(extractedText || ""), "utf8") },
+      document_id: document_id ?? null,
+      pages: traceMeta.pages ?? [],
+      scores: traceMeta.scores ?? [],
+      abstain_reason: traceMeta.abstain_reason ?? null,
+      latency_ms: Date.now() - traceStart,
+    });
+  };
+
+  try {
   if (kind === "image") {
     if (!imageBytes?.length) {
       const err = new Error("Document not found");
@@ -357,7 +386,7 @@ export async function groundedAnswer({ kind, question, extractedText, imageBytes
     const simpleNote = parsed.simple
       ? " Use very simple language suitable for a junior medical student."
       : "";
-    const response = await fetch(`${base}/chat/completions`, {
+    const response = await openAiHttp(`${base}/chat/completions`, {
       method: "POST",
       headers: {
         authorization: `Bearer ${key}`,
@@ -404,12 +433,22 @@ export async function groundedAnswer({ kind, question, extractedText, imageBytes
   }
 
   const openai = (params) => openaiChat(params);
-  return answerFromSharedDocument({
+  const answer = await answerFromSharedDocument({
     question,
     extractedText,
     openaiChat: openai,
     temperature: 0,
+    onRetrievalTrace: (meta) => {
+      traceMeta = meta;
+    },
   });
+  if (traceMeta.abstain_reason == null && answer && String(answer).includes("could not find")) {
+    traceMeta = { ...traceMeta, abstain_reason: "abstain" };
+  }
+  return answer;
+  } finally {
+    logGroundedTrace();
+  }
 }
 
 /** Parse multipart/form-data and return { fields, file?: { filename, contentType, data } }. */

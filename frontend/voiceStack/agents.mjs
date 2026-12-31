@@ -161,6 +161,7 @@ export function createVoiceAgents(deps) {
           kind: material.kind || "pdf",
           question: plan?.resolved_utterance || utterance,
           extractedText: material.extractedText,
+          document_id: material.id ?? null,
         });
         const text =
           typeof result === "string"

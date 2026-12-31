@@ -197,13 +197,14 @@ export async function handleOrchestratedTurn({
     recentTurns: conversationContext?.recent_turns || conversationContext?.recentTurns,
   });
   const profileQuestion = /\b(?:what are my interests|who am i|what is my profile|my profile)\b/i.test(utterance);
+  const recentTurns = conversationContext?.recentTurns || conversationContext?.recent_turns || [];
   const tutorCtx = { ...ctx, active_quiz: learning.active_quiz };
   if (
     !profileQuestion
     && preWorkflow.id !== "research"
     && preWorkflow.id !== "drug"
     && preWorkflow.id !== "quiz_start"
-    && !shouldAutoRouteLectureToDocument(utterance, activeFiles)
+    && !shouldAutoRouteLectureToDocument(utterance, activeFiles, recentTurns)
     && (shouldAnswerImmediately(utterance, tutorCtx) || preWorkflow.id === "explain")
   ) {
     const agentRegistry = createVoiceAgents(deps);
@@ -388,7 +389,8 @@ export async function handleOrchestratedTurn({
   let outputs = await runAgentsParallel(plan, ctx, plan.agents, agentRegistry);
   let documentOutput = outputs.find((row) => row.agent === "document");
   const docBoundTurn =
-    shouldBindToUploadedDocuments(utterance, ctx.activeFiles) && plan.agents.includes("document");
+    shouldBindToUploadedDocuments(utterance, ctx.activeFiles, ctx.recent_turns || recentTurns) &&
+    plan.agents.includes("document");
   if (docBoundTurn) {
     if (documentOutput?.text) {
       outputs = outputs.filter((row) => row.agent === "document");

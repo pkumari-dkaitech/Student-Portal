@@ -16,6 +16,7 @@ import { chunkDocumentText } from "./documentGrounding.mjs";
 import { normalizeExtractedDocumentText } from "./documentTextNormalize.mjs";
 import { excerptFromUpload } from "./analyserService.mjs";
 import { transcribeClip } from "./voiceTranscribe.mjs";
+import { openAiHttp } from "./openaiHttp.mjs";
 
 import { PAGE_MARKER_RE } from "./lecturePages.mjs";
 
@@ -459,7 +460,7 @@ export function createOpenaiChatClient(config) {
     } else {
       userMessage = { role: "user", content: String(userContent || "") };
     }
-    const response = await fetch(`${base}/chat/completions`, {
+    const response = await openAiHttp(`${base}/chat/completions`, {
       method: "POST",
       headers: {
         authorization: `Bearer ${key}`,
